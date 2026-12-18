@@ -39,6 +39,10 @@ for (const variant of variants) {
   assert.deepEqual(manifest, readJson(path.join(root, variant.manifest)), `${variant.name}: wrong manifest`);
   assert.equal(manifest.version, version, `${variant.name}: wrong version`);
   assert.ok(manifest.permissions.includes("storage"), `${variant.name}: missing storage permission`);
+  if (variant.name === "Firefox") {
+    assert.deepEqual(manifest.browser_specific_settings?.gecko?.data_collection_permissions,
+      { required: ["none"] }, "Firefox: missing or incorrect data collection declaration");
+  }
   assert.deepEqual(new Set(filesIn(directory)), expected, `${variant.name}: missing or unexpected packaged files`);
 
   const references = [

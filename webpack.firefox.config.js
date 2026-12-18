@@ -36,7 +36,7 @@ module.exports = (_env, argv) => {
               presets: [
                 [
                   "@babel/preset-env",
-                  { modules: false, targets: { esmodules: true } },
+                  { modules: false, targets: { firefox: "109" } },
                 ],
               ],
               // strip consoles in prod

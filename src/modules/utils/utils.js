@@ -10,15 +10,20 @@ import { getCollectionContext, resolveCollectionRequest, collectCollectionItems 
 import { isExtensionEnabledSync } from "./extensionState.js";
 import { createHtmlFragment, replaceElementHtml } from "./html.js";
 import {
+  AudioBufferSource,
   BlobSource,
   BufferTarget,
+  CanvasSource,
   EncodedAudioPacketSource,
   EncodedPacketSink,
   EncodedVideoPacketSource,
+  getFirstEncodableAudioCodec,
+  getFirstEncodableVideoCodec,
   Input,
   Mp4InputFormat,
   Mp4OutputFormat,
   Output,
+  QUALITY_HIGH,
 } from "mediabunny";
 import {
   STORAGE_KEYS,
@@ -1431,8 +1436,20 @@ function getRenditionResolutionHint(rendition) {
   };
 }
 
+function getListedAudioUrl(video) {
+  const best = [...(video?.bitrateAudioInfo || [])].sort(
+    (left, right) => (Number(right?.Bitrate) || 0) - (Number(left?.Bitrate) || 0),
+  )[0];
+  const urls = best?.UrlList;
+  const candidates = Array.isArray(urls)
+    ? urls
+    : [urls?.MainUrl, urls?.BackupUrl, urls?.FallbackUrl];
+  return candidates.find((url) => /^https?:\/\//i.test(url || "")) || null;
+}
+
 export function getVideoRenditions(...videos) {
   const renditions = videos.filter(Boolean).flatMap((video) => {
+    const listedAudioUrl = getListedAudioUrl(video);
     const playUrls = Array.from(
       new Set([
         ...getHttpUrls(video.playAddr),
@@ -1451,10 +1468,11 @@ export function getVideoRenditions(...videos) {
         urls.some((url) => playUrls.includes(url)) ||
         urls.some((url) => downloadUrls.includes(url));
       const isAdaptiveSource = isAdaptiveGearName(gearName);
-      const audioUrl =
-        isAdaptiveSource && !gatewayUrl
-          ? findAdaptiveAudioUrl(cdnUrl)
-          : null;
+      const audioUrl = !isAdaptiveSource
+        ? null
+        : gatewayUrl
+          ? listedAudioUrl
+          : findAdaptiveAudioUrl(cdnUrl) || listedAudioUrl;
       const url = isAdaptiveSource
         ? gatewayUrl || cdnUrl
         : cdnUrl || gatewayUrl;
@@ -1596,6 +1614,88 @@ export function getBestVideoRendition(...videos) {
       (rendition) => !rendition.experimentalOnly,
     ) || null
   );
+}
+
+export function canDownloadPhotoAsVideo(media) {
+  return !!(media?.isImage && media.imagePostImages?.some(Boolean) && /^https?:\/\//i.test(media.musicUrl || ""));
+}
+
+async function encodePhotoSlideshow(imageUrls, audioUrl, onProgress) {
+  const fetchOk = async (url) => {
+    const response = await fetch(url);
+    if (!response.ok) {
+      const error = new Error(`Photo video source fetch failed (${response.status})`);
+      error.code = "ERR_PHOTO_VIDEO_FETCH";
+      throw error;
+    }
+    return response.blob();
+  };
+  onProgress?.({ phase: "fetch", progress: null });
+  const [audioBlob, ...imageBlobs] = await Promise.all([fetchOk(audioUrl), ...imageUrls.map(fetchOk)]);
+  const bitmaps = await Promise.all(imageBlobs.map((blob) => createImageBitmap(blob)));
+  const audioContext = new OfflineAudioContext(2, 1, 44100);
+  const audioBuffer = await audioContext.decodeAudioData(await audioBlob.arrayBuffer());
+
+  // Even dimensions are required by H.264; cap the long edge to keep encoding fast.
+  const scale = Math.min(1, 1920 / Math.max(...bitmaps.map((bitmap) => Math.max(bitmap.width, bitmap.height))));
+  const width = Math.round((bitmaps[0].width * scale) / 2) * 2;
+  const height = Math.round((bitmaps[0].height * scale) / 2) * 2;
+  const videoCodec = await getFirstEncodableVideoCodec(["avc", "vp9", "av1", "hevc"], { width, height });
+  const audioCodec = await getFirstEncodableAudioCodec(["aac", "opus"]);
+  if (!videoCodec || !audioCodec) {
+    const error = new Error("This browser cannot encode video with audio");
+    error.code = "ERR_PHOTO_VIDEO_UNSUPPORTED";
+    throw error;
+  }
+
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext("2d");
+  const target = new BufferTarget();
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target });
+  const videoSource = new CanvasSource(canvas, { codec: videoCodec, bitrate: QUALITY_HIGH, keyFrameInterval: 2 });
+  const audioSource = new AudioBufferSource({ codec: audioCodec, bitrate: QUALITY_HIGH });
+  output.addVideoTrack(videoSource, { frameRate: 1 });
+  output.addAudioTrack(audioSource);
+  await output.start();
+
+  onProgress?.({ phase: "mux", progress: 0 });
+  const duration = audioBuffer.duration;
+  const perImage = duration / bitmaps.length;
+  // One frame per second keeps the file small while every image gets its exact share of the sound.
+  const frameCount = Math.max(bitmaps.length, Math.ceil(duration));
+  for (let frame = 0; frame < frameCount; frame += 1) {
+    const timestamp = (frame / frameCount) * duration;
+    const bitmap = bitmaps[Math.min(bitmaps.length - 1, Math.floor(timestamp / perImage))];
+    const fit = Math.min(width / bitmap.width, height / bitmap.height);
+    context.fillStyle = "#000";
+    context.fillRect(0, 0, width, height);
+    context.drawImage(bitmap, (width - bitmap.width * fit) / 2, (height - bitmap.height * fit) / 2, bitmap.width * fit, bitmap.height * fit);
+    await videoSource.add(timestamp, duration / frameCount);
+    onProgress?.({ phase: "mux", progress: (frame + 1) / (frameCount + 1) });
+  }
+  await audioSource.add(audioBuffer);
+  await output.finalize();
+  bitmaps.forEach((bitmap) => bitmap.close());
+  return new Blob([target.buffer], { type: "video/mp4" });
+}
+
+export async function downloadPhotoPostAsVideo(media, onProgress = null) {
+  if (!canDownloadPhotoAsVideo(media)) {
+    const error = new Error("This photo post has no sound to combine");
+    error.code = "ERR_PHOTO_VIDEO_UNAVAILABLE";
+    throw error;
+  }
+  const blob = await encodePhotoSlideshow(media.imagePostImages.filter(Boolean), media.musicUrl, onProgress);
+  const filename = getDownloadFilePath({ ...media, isImage: false, imagePostImages: [] }, { options: { quality: "SD" } });
+  const blobUrl = URL.createObjectURL(blob);
+  try {
+    onProgress?.({ phase: "save", progress: 0 });
+    await downloadURLToDisk(blobUrl, filename, { allowFailureModal: false, maxRetries: 1 });
+    onProgress?.({ phase: "save", progress: 1 });
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+  return true;
 }
 
 export function getPreferredExperimentalHdSource(media) {
@@ -3145,10 +3245,11 @@ async function downloadExperimentalGatewaySource(source, filename, onProgress) {
     formats: [new Mp4InputFormat()],
     source: new BlobSource(result.blob),
   });
+  let videoOnly = false;
   try {
     const videoTrack = await input.getPrimaryVideoTrack();
     const audioTrack = await input.getPrimaryAudioTrack();
-    if (!videoTrack || !audioTrack) {
+    if (!videoTrack || (!audioTrack && !source.audioUrl)) {
       const error = new Error(
         "Experimental HD gateway did not return complete audio and video",
       );
@@ -3160,7 +3261,7 @@ async function downloadExperimentalGatewaySource(source, filename, onProgress) {
       videoTrack.getDisplayWidth(),
       videoTrack.getDisplayHeight(),
       videoTrack.computeDuration(),
-      audioTrack.computeDuration(),
+      audioTrack ? audioTrack.computeDuration() : null,
     ]);
     const actualShortEdge = Math.min(width, height);
     const expectedShortEdge = Math.max(1080, Math.min(
@@ -3170,7 +3271,7 @@ async function downloadExperimentalGatewaySource(source, filename, onProgress) {
     const durationTolerance = Math.max(1, videoDuration * 0.01);
     if (
       (expectedShortEdge && actualShortEdge < expectedShortEdge) ||
-      Math.abs(videoDuration - audioDuration) > durationTolerance
+      (audioTrack && Math.abs(videoDuration - audioDuration) > durationTolerance)
     ) {
       const error = new Error(
         "Experimental HD gateway media did not match its advertised rendition",
@@ -3182,10 +3283,24 @@ async function downloadExperimentalGatewaySource(source, filename, onProgress) {
     source.probedHeight = height;
     source.probedVideoDuration = videoDuration;
     source.probedAudioDuration = audioDuration;
+    videoOnly = !audioTrack;
   } finally {
     input.dispose();
   }
-  const blobUrl = URL.createObjectURL(result.blob);
+  let outputBlob = result.blob;
+  if (videoOnly) {
+    // The gateway often redirects HD to a video-only DASH stream; pair it with the post's listed audio.
+    onProgress?.({ phase: "fetch", progress: null });
+    const audioResult = await fetchBlobWithProgress(source.audioUrl, null);
+    if (!audioResult.response.ok || !audioResult.blob) {
+      const error = new Error(`Experimental HD audio fetch failed (${audioResult.response.status})`);
+      error.code = "ERR_EXPERIMENTAL_HD_FETCH";
+      throw error;
+    }
+    onProgress?.({ phase: "mux", progress: 0 });
+    outputBlob = await remuxAdaptiveVideoAndAudio(result.blob, audioResult.blob, onProgress);
+  }
+  const blobUrl = URL.createObjectURL(outputBlob);
   try {
     onProgress?.({ phase: "save", progress: 0 });
     await downloadURLToDisk(blobUrl, filename, {
@@ -5523,6 +5638,7 @@ export function scheduleReviewPopup() {
           return;
         }
       }
+      if (AppState.ui.reviewHasConfirmedDownload) recordFirstReviewDownload();
       if (reviewStopCount !== (AppState.ui.reviewStopCount || 0) || !shouldShowRateDonatePopup()) return;
       if (shouldShowRatePopupLegacy()) showRateUsPopUpLegacy();
       else showMorpheusRateUsPage();
@@ -5547,7 +5663,7 @@ export function shouldShowRateDonatePopup() {
   // If nothing was downloaded this week. The downloader must be broken, no, don't even try suggesting they rate us.
   if (!AppState.ui.reviewHasConfirmedDownload) return false;
   const now = Date.now();
-  const { lastRatedAt, lastDonatedAt, lastShownAt, shownCount } =
+  const { lastRatedAt, lastDonatedAt, lastShownAt, firstDownloadAt, reviewDelayDays } =
     AppState.rateDonate;
 
   // 2. Skip if rated in the last 90 days
@@ -5562,20 +5678,30 @@ export function shouldShowRateDonatePopup() {
     return false;
   }
 
-  if (!lastShownAt) return true;
+  if (!firstDownloadAt || !Number.isFinite(reviewDelayDays)) return false;
+  const sinceFirstDownload = now - firstDownloadAt;
+  if (sinceFirstDownload < reviewDelayDays * DAY_MS) return false;
+  if (sinceFirstDownload >= REVIEW_WINDOW_END_DAYS * DAY_MS) return false;
 
-  // 4. Determine base cooldown by how many times it's been shown (dismissed)
-  const cooldownDays = (() => {
-    if (shownCount <= 1) return 3;
-    if (shownCount === 2) return 7;
-    if (shownCount <= 4) return 14;
-    return 30;
-  })();
+  // Ask at most once per first-download window.
+  return !lastShownAt || lastShownAt < firstDownloadAt;
+}
 
-  const cooldownMs = cooldownDays * 24 * 60 * 60 * 1000;
+const DAY_MS = 86_400_000;
+const REVIEW_MIN_DELAY_DAYS = 7;
+const REVIEW_MAX_DELAY_DAYS = 90;
+const REVIEW_WINDOW_END_DAYS = 180;
 
-  // 5. Check if enough time has passed since last shown
-  return now - lastShownAt >= cooldownMs;
+function recordFirstReviewDownload() {
+  const rateDonate = AppState.rateDonate;
+  if (rateDonate.firstDownloadAt && Number.isFinite(rateDonate.reviewDelayDays)) return;
+  rateDonate.firstDownloadAt = rateDonate.firstDownloadAt || Date.now();
+  // Cube root skews the delay toward the 3-month end.
+  rateDonate.reviewDelayDays = REVIEW_MIN_DELAY_DAYS +
+    (REVIEW_MAX_DELAY_DAYS - REVIEW_MIN_DELAY_DAYS) * Math.cbrt(Math.random());
+  try {
+    localStorage.setItem(STORAGE_KEYS.RATE_DONATE_DATA, JSON.stringify(rateDonate));
+  } catch {}
 }
 
 export async function getTabSpans(timeoutMs = 5000, intervalMs = 100) {

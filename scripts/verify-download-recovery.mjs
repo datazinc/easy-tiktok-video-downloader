@@ -1025,6 +1025,46 @@ test("home-feed photo carousels resolve their own post and image index without a
   assert.equal(hydrated, 2);
 });
 
+test("feed photo carousels mount when the cached author is a plain string and the article has no author link", () => {
+  const helper = uiSource.slice(uiSource.indexOf("export function getImageDivPlayerContainer("), uiSource.indexOf("export function getImageDivPlayerContainerDownward("))
+    .replace("export function ", "function ");
+  const handler = uiSource.slice(uiSource.indexOf("export function handleSwiper("), uiSource.indexOf("export function handleSingleImage("))
+    .replace("export function ", "function ");
+  const id = "7714485263245774110";
+  const mounted = [];
+  const body = {};
+  const article = { querySelector: () => null };
+  const section = { tagName: "SECTION", nodeName: "SECTION", parentElement: body, getAttribute: () => "feed-video", querySelector: () => null };
+  const player = { nodeName: "DIV", className: "BasePlayerContainer-DivPhotoPlayerContainer", parentElement: section };
+  const swiper = { nodeName: "DIV", className: "swiper", parentElement: player, closest: () => article,
+    querySelector: selector => selector === ".swiper-slide-active" ? { getAttribute: () => "0" } : { src: "https://cdn/p.jpg" } };
+  const context = vm.createContext({
+    document: { body }, window: { location: { href: "https://www.tiktok.com/foryou" } },
+    AppState: { allItemsEverSeen: { [id]: { id, author: "astro._007", imagePost: { images: [{}] } } } },
+    findAncestor: () => section,
+    getReactFiberNode: () => ({ memoizedProps: { id } }),
+    findFiberItemById: () => null, getVideoUsernameFromAllDirectLinks: () => null,
+    extractAuthorFromURL: () => "",
+    displayFoundUrls() {}, CSS: { escape: value => value }, createDownloadButton: options => mounted.push(options), console: { log() {} }, swiper,
+  });
+  vm.runInContext(helper + handler, context);
+  vm.runInContext("handleSwiper(swiper)", context);
+  assert.equal(mounted.length, 1);
+  assert.equal(mounted[0].videoId, id);
+  assert.equal(mounted[0].author, "astro._007");
+});
+
+test("photo posts offer a video download only when they have images and a sound URL", () => {
+  const context = vm.createContext({});
+  vm.runInContext(utils.slice(utils.indexOf("export function canDownloadPhotoAsVideo("), utils.indexOf("async function encodePhotoSlideshow(")).replace("export function ", "function "), context);
+  const check = media => vm.runInContext("canDownloadPhotoAsVideo(media)", Object.assign(context, { media }));
+  assert.equal(check({ isImage: true, imagePostImages: ["https://cdn/a.jpg"], musicUrl: "https://cdn/sound.mp3" }), true);
+  assert.equal(check({ isImage: true, imagePostImages: ["https://cdn/a.jpg"], musicUrl: null }), false);
+  assert.equal(check({ isImage: true, imagePostImages: [], musicUrl: "https://cdn/sound.mp3" }), false);
+  assert.equal(check({ isImage: false, imagePostImages: ["https://cdn/a.jpg"], musicUrl: "https://cdn/sound.mp3" }), false);
+  assert.equal(check({ isImage: true, imagePostImages: ["https://cdn/a.jpg"], musicUrl: "javascript:alert(1)" }), false);
+});
+
 test("photo Save reads the active image index at click time after the carousel advances", async () => {
   const setup = progressFixture();
   const media = { videoId: "123", authorId: "user", isImage: true, imagePostImages: ["https://cdn/first.jpg", "https://cdn/second.jpg"] };
@@ -1040,7 +1080,8 @@ test("photo Save reads the active image index at click time after the carousel a
     getDownloadActionLabel: () => "Save", getStandardDownloadTitle: () => "Save photo",
     replaceElementHtml: (element, html) => { element.textContent = html; },
     findFiberItemById: () => null, buildVideoLinkMeta: item => item || null, getSrcById: () => null,
-    syncOverlayExperimentalHdButton() {},
+    syncOverlayExperimentalHdButton() {}, canDownloadPhotoAsVideo: () => false,
+    hydrateTikTokVideoDetail: async () => null, handleFoundItems() {},
     runStandardDownload: (button, item, options) => { saved = { item, options }; },
     console: { log() {} },
   });
@@ -2114,6 +2155,43 @@ test("Explore scanner and global cleanup retain active progress but keep idle co
   assert.equal(created, 0);
 });
 
+test("cinema-mode detail views without articles still expose their enclosing player wrapper", () => {
+  const wrapper = { id: "xgwrapper-10-7718381803966352653" };
+  const playingRoot = {
+    closest: selector => selector === "div[id^='xgwrapper-']" ? wrapper : null,
+    querySelectorAll: () => [],
+  };
+  const context = vm.createContext({
+    window: { location: { pathname: "/@aris.jolee/video/7718381803966352653" }, innerHeight: 800 },
+    document: { querySelectorAll: () => [], documentElement: { clientHeight: 800 } },
+    Element: Object, HTMLElement: Object,
+    getCurrentPlayingArticle: () => playingRoot,
+  });
+  Object.setPrototypeOf(playingRoot, Object.prototype);
+  const code = uiSource.slice(uiSource.indexOf("function getRelevantFeedWrappers("), uiSource.indexOf("function injectFeedWrapperDownloadButtons("));
+  vm.runInContext(code, context);
+  const wrappers = vm.runInContext("getRelevantFeedWrappers()", context);
+  assert.equal(wrappers.length, 1);
+  assert.equal(wrappers[0], wrapper);
+});
+
+test("cleanup keeps idle controls on persistent players such as the Explore hero", () => {
+  const setup = floatingControlFixture();
+  const inPlayer = (id, wrapperId, card = null) => {
+    const control = setup.addControl(id);
+    const wrapper = { id: wrapperId, closest: () => card };
+    control.container.closest = selector => selector === "div[id^='xgwrapper-']" ? wrapper : null;
+    return control;
+  };
+  const hero = inPlayer("7715174678599322902", "xgwrapper-1-7715174678599322902");
+  const gridTile = inPlayer("111", "xgwrapper-2-111", {});
+  const mismatched = inPlayer("222", "xgwrapper-3-333");
+  for (let pass = 0; pass < 5; pass += 1) vm.runInContext("clearDownloadBtnContainers()", setup.context);
+  assert.equal(hero.container.isConnected, true, "Explore hero control must not be recreated every cleanup");
+  assert.equal(gridTile.container.isConnected, false, "Grid tiles stay hover-only");
+  assert.equal(mismatched.container.isConnected, false, "Controls for another post are stale");
+});
+
 test("repeated cleanup preserves feed/detail controls and removes only stale idle controls", () => {
   const setup = floatingControlFixture();
   const feed = setup.addControl("123", true);
@@ -2724,7 +2802,7 @@ function reviewPromptFixture() {
   const shown = [];
   const state = {
     ui: { reviewPendingDownloadIds: [1] }, downloading: {}, scrapperDetails: {},
-    rateDonate: { lastRatedAt: null, lastSupportedAt: null, lastDonatedAt: null, lastShownAt: null, shownCount: 0 },
+    rateDonate: { lastRatedAt: null, lastSupportedAt: null, lastDonatedAt: null, lastShownAt: null, shownCount: 0, firstDownloadAt: now - 100 * 86400000, reviewDelayDays: 80 },
     leaderboard: { allTimeDownloadsCount: 1, weekDownloadsData: { count: 1, weekId: "2026-W44" } },
   };
   const document = { hidden: false, querySelector: () => null };
@@ -2870,6 +2948,8 @@ test("regular milestone reviews use rateDonate cooldowns and exclude Morpheus se
     if (fixture.legacy()) { eligibleWeek = week; break; }
   }
   assert.notEqual(eligibleWeek, undefined);
+  fixture.state.rateDonate.firstDownloadAt = 1800000000000 - 89 * 86400000;
+  fixture.state.rateDonate.reviewDelayDays = 30;
   fixture.state.rateDonate.lastShownAt = 1800000000000 - 89 * 86400000;
   assert.equal(fixture.legacy(), false);
   fixture.state.rateDonate.lastShownAt = 1800000000000 - 90 * 86400000;
@@ -2911,18 +2991,42 @@ test("the actual regular review popup records both its display and review click 
   assert.equal(fixture.eligible(), false, "Review clicks enforce 90 days, not only dismissal backoff");
 });
 
-test("review cooldown backoff and shared 24-hour limit use the same eligibility for both prompts", () => {
+test("review prompts ask once between the per-user delay and six months after the first download", () => {
   const fixture = reviewPromptFixture();
+  const now = 1800000000000;
   fixture.state.ui.reviewHasConfirmedDownload = true;
   fixture.state.ui.reviewPendingDownloadIds = [];
-  for (const [count, days] of [[1, 3], [2, 7], [3, 14], [4, 14], [5, 30]]) {
-    fixture.state.rateDonate.shownCount = count;
-    fixture.state.rateDonate.lastShownAt = 1800000000000 - days * 86400000 + 1;
-    assert.equal(fixture.eligible(), false);
-    fixture.state.rateDonate.lastShownAt -= 1;
-    assert.equal(fixture.eligible(), true);
+  fixture.state.rateDonate.firstDownloadAt = null;
+  fixture.state.rateDonate.reviewDelayDays = null;
+  assert.equal(fixture.eligible(), false, "No first download recorded");
+  fixture.context.Math = Object.create(Math, { random: { value: () => 0 } });
+  vm.runInContext("recordFirstReviewDownload()", fixture.context);
+  assert.equal(fixture.state.rateDonate.firstDownloadAt, now);
+  assert.equal(fixture.state.rateDonate.reviewDelayDays, 7);
+  assert.equal(JSON.parse(fixture.stored.get("review")).reviewDelayDays, 7);
+  for (const [random, expected] of [[0.125, 7 + 83 * 0.5], [0.999999, 90]]) {
+    fixture.state.rateDonate.reviewDelayDays = null;
+    fixture.context.Math = Object.create(Math, { random: { value: () => random } });
+    vm.runInContext("recordFirstReviewDownload()", fixture.context);
+    assert.ok(Math.abs(fixture.state.rateDonate.reviewDelayDays - expected) < 0.01);
+    assert.equal(fixture.state.rateDonate.firstDownloadAt, now, "First download time is never reset");
   }
-  fixture.stored.set("automatic", String(1800000000000));
+  fixture.state.rateDonate.reviewDelayDays = 60;
+  fixture.state.rateDonate.firstDownloadAt = now - 60 * 86400000 + 1;
+  assert.equal(fixture.eligible(), false, "Before the delay");
+  fixture.state.rateDonate.firstDownloadAt -= 1;
+  assert.equal(fixture.eligible(), true);
+  fixture.state.rateDonate.lastShownAt = now - 86400000 * 2;
+  assert.equal(fixture.eligible(), false, "Only one ask per window");
+  fixture.state.rateDonate.lastShownAt = fixture.state.rateDonate.firstDownloadAt - 1;
+  assert.equal(fixture.eligible(), true, "Asks before the window do not count");
+  fixture.state.rateDonate.lastShownAt = null;
+  fixture.state.rateDonate.firstDownloadAt = now - 180 * 86400000 + 1;
+  assert.equal(fixture.eligible(), true);
+  fixture.state.rateDonate.firstDownloadAt -= 1;
+  assert.equal(fixture.eligible(), false, "Never after six months");
+  fixture.state.rateDonate.firstDownloadAt = now - 100 * 86400000;
+  fixture.stored.set("automatic", String(now));
   assert.equal(fixture.eligible(), false);
   fixture.advance(86400000);
   assert.equal(fixture.eligible(), true);
@@ -2932,7 +3036,7 @@ test("support clicks grant the donation-equivalent 90-day cooldown even before t
   const code = (await readFile(new URL("../src/modules/utils/payItForward.js", import.meta.url), "utf8")).replace(/^import .*;\n/gm, "").replaceAll("export function ", "function ");
   const now = 1800000000000;
   const storage = new Map([["tik.tok::lastSupportedAt", String(now)]]);
-  const state = { ui: { reviewHasConfirmedDownload: true }, leaderboard: { newlyConfirmedMedia: [{}] }, rateDonate: { lastShownAt: null, shownCount: 0 } };
+  const state = { ui: { reviewHasConfirmedDownload: true }, leaderboard: { newlyConfirmedMedia: [{}] }, rateDonate: { lastShownAt: null, shownCount: 0, firstDownloadAt: now - 100 * 86400000, reviewDelayDays: 80 } };
   const context = vm.createContext({
     Date: { now: () => now }, localStorage: { getItem: key => storage.get(key) ?? null },
     AppState: state, activeAccountBatch: null, canShowAutomaticPopup: () => true,

@@ -29,6 +29,8 @@ function safeParseRateDonateDates(jsonValue, fallback = {}) {
     lastRatedAt: normalizeTs(parsed.lastRatedAt),
     lastShownAt: normalizeTs(parsed.lastShownAt),
     shownCount: Number.isFinite(parsed.shownCount) ? parsed.shownCount : 0,
+    firstDownloadAt: normalizeTs(parsed.firstDownloadAt),
+    reviewDelayDays: Number.isFinite(parsed.reviewDelayDays) ? parsed.reviewDelayDays : null,
   };
 }
 

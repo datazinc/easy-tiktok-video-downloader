@@ -64,6 +64,8 @@ import {
   hydrateTikTokVideoDetail,
   isAdaptiveGearName,
   getPreferredExperimentalHdSource,
+  canDownloadPhotoAsVideo,
+  downloadPhotoPostAsVideo,
 } from "../utils/utils.js";
 import {
   startAutoSwipeLoop,
@@ -4347,6 +4349,41 @@ function createCurrentVideoButton() {
   return btn;
 }
 
+function createPhotoVideoButton(getMedia, className) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  bindText(button, "photoVideo");
+  bindText(button, "photoVideoHint", {}, "title");
+  button.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (button.dataset.downloadActive === "true") return;
+    const media = getMedia();
+    button.dataset.downloadActive = "true";
+    button.disabled = true;
+    try {
+      await downloadPhotoPostAsVideo(media, (status) => {
+        const phaseKey = status.phase === "mux" ? "photoVideoBuilding" : status.phase === "save" ? "save" : "fetch";
+        if (typeof status.progress === "number") {
+          bindText(button, "phasePercent", () => ({ phase: t(phaseKey), percent: new Intl.NumberFormat(getLocale(), { style: "percent" }).format(status.progress) }));
+        } else bindText(button, phaseKey);
+      });
+      bindText(button, "saved");
+    } catch (error) {
+      console.warn("[Download] photo-video-failed", { videoId: media?.videoId, code: error?.code || null, message: error?.message });
+      bindText(button, "saveFailed");
+    } finally {
+      setTimeout(() => {
+        button.disabled = false;
+        delete button.dataset.downloadActive;
+        bindText(button, "photoVideo");
+      }, 2500);
+    }
+  });
+  return button;
+}
+
 function createExperimentalHdButton(className, label = "HD") {
   const button = document.createElement("button");
   button.type = "button";
@@ -5476,6 +5513,12 @@ function buildMediaListItem(media, options = {}) {
 
     downloadAllBtn.onclick = (e) => downloadAllPostImagesHandler(e, media);
     downloadAllBtnContainer.appendChild(downloadAllBtn);
+    if (canDownloadPhotoAsVideo(media)) {
+      const photoVideoBtn = createPhotoVideoButton(() => media, "ettpd-download-btn ettpd-photo-video-panel-btn");
+      photoVideoBtn.style.marginBottom = "10px";
+      photoVideoBtn.style.marginTop = "5px";
+      downloadAllBtnContainer.appendChild(photoVideoBtn);
+    }
     downloadBtnHolder.appendChild(downloadAllBtnContainer);
 
     const imageList = document.createElement("ol");
@@ -7808,12 +7851,20 @@ export function clearDownloadBtnContainers() {
     const isInsideActiveHoverSelection = isInsideActiveHoverSelectionRoot(el);
 
     const isFeedControl = !!el.closest('section[data-e2e="feed-video"]');
-    if (hasActiveButton || isInsideActiveHoverSelection || isFeedControl) {
+    if (hasActiveButton || isInsideActiveHoverSelection || isFeedControl || isPersistentPlayerControl(el)) {
       return;
     }
 
     removeIdleDownloadControl(el);
   });
+}
+
+// Persistent players (e.g. the Explore hero) are re-injected every tick, so removing them restarts readiness.
+function isPersistentPlayerControl(container) {
+  const wrapper = container.closest("div[id^='xgwrapper-']");
+  const postId = wrapper?.id.match(/^xgwrapper-\d+-(\d+)$/)?.[1];
+  if (!postId || !container.querySelector(`button.download-btn.${CSS.escape(postId)}`)) return false;
+  return !wrapper.closest('div[data-e2e="explore-item"], div[data-e2e="user-post-item"], div[id^="column-item-video-container-"]');
 }
 
 function removeIdleDownloadControl(container) {
@@ -8111,6 +8162,26 @@ function createDownloadButton({
 
   container.appendChild(btn);
   syncOverlayExperimentalHdButton(container, videoId);
+  if (isImage) {
+    const getPhotoMedia = () => {
+      const listed = getOverlayMedia();
+      return canDownloadPhotoAsVideo(listed) ? listed : buildVideoLinkMeta(AppState.allItemsEverSeen[videoId]);
+    };
+    const addPhotoVideoButton = () => {
+      if (container.querySelector(".ettpd-photo-video-btn") || !canDownloadPhotoAsVideo(getPhotoMedia())) return;
+      container.appendChild(createPhotoVideoButton(getPhotoMedia, "download-btn ettpd-photo-video-btn"));
+    };
+    addPhotoVideoButton();
+    if (!container.querySelector(".ettpd-photo-video-btn") && /^\d+$/.test(String(videoId))) {
+      const username = /^[\w.]+$/.test(author || "") ? author : "";
+      void hydrateTikTokVideoDetail(videoId, username).then((item) => {
+        if (item && String(item.id) === String(videoId)) {
+          handleFoundItems([item]);
+          if (container.isConnected) addPhotoVideoButton();
+        }
+      }).catch((error) => console.warn("[Download] photo-video-metadata-unavailable", { videoId, error: error.message }));
+    }
+  }
 
   parentEl.appendChild(container);
   if (!isImage) btn._refreshSourceReadiness();
@@ -9056,6 +9127,12 @@ function getRelevantFeedWrappers() {
   const wrappers = [];
 
   roots.forEach((root) => {
+    // Cinema mode has no article, so the playing root can sit inside its player wrapper.
+    const enclosing = root.closest("div[id^='xgwrapper-']");
+    if (enclosing && !seen.has(enclosing)) {
+      seen.add(enclosing);
+      wrappers.push(enclosing);
+    }
     root.querySelectorAll("div[id^='xgwrapper-']").forEach((wrapper) => {
       if (!seen.has(wrapper)) {
         seen.add(wrapper);
@@ -10155,7 +10232,10 @@ export function handleSwiper(swiper) {
       if (/^\d+$/.test(id)) { videoId = id; break; }
     }
     const item = videoId && (AppState.allItemsEverSeen[videoId] || findFiberItemById(article, videoId, 40)?.item);
-    authorId = item?.author?.uniqueId || extractAuthorFromURL(article?.querySelector('a[href^="/@"]')?.getAttribute("href") || "");
+    const itemAuthor = typeof item?.author === "string" ? item.author : item?.author?.uniqueId;
+    authorId = itemAuthor ||
+      (videoId && getVideoUsernameFromAllDirectLinks(videoId)) ||
+      extractAuthorFromURL(article?.querySelector('a[href^="/@"]')?.getAttribute("href") || "");
     if (item && !AppState.allItemsEverSeen[videoId]) {
       AppState.allItemsEverSeen[videoId] = item;
       displayFoundUrls({ forced: true });
