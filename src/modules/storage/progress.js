@@ -58,12 +58,47 @@ export async function getDownloadStatuses(downloadIds, waitForComplete = false) 
   return response.statuses || [];
 }
 
+async function fetchProgressObject() {
+  const resp = await sendProgressMessage("GET", null);
+  progressCache = resp.progress || {};
+  progressCacheLastLoadedAt = Date.now();
+  return progressCache;
+}
+
+// Every save rewrites the whole history, so read-modify-write must be exclusive across TikTok tabs.
+const withHistoryLock = (update) => navigator.locks.request("tik.tok::downloadHistory", update);
+
+/** Post ids already recorded in any of this account's lists; a photo post counts once all its images are. */
+export async function findDownloadedIds(username, mediaList) {
+  const lists = (await fetchProgressObject())[normalizeUsername(username)] || {};
+  const recorded = new Set(Object.values(lists).filter(Array.isArray).flat());
+  return new Set(mediaList.filter((media) => {
+    const id = String(media?.videoId || media?.id || "");
+    if (!media?.isImage) return recorded.has(id);
+    const images = media.imagePostImages || [];
+    return images.length > 0 && images.every((_, index) => recorded.has(buildVideoIdKey(id, index)));
+  }).map((media) => String(media.videoId || media.id)));
+}
+
+export async function countDownloadedPosts(username, tabName) {
+  const keys = (await fetchProgressObject())[normalizeUsername(username)]?.[tabName] || [];
+  return new Set(keys.map((key) => String(key).split(":")[0])).size;
+}
+
+/** Drop files whose browser save was interrupted, so they are not treated as downloaded. */
+export async function forgetDownloads(username, tabName, entries) {
+  const keys = new Set(entries.map((entry) => buildVideoIdKey(entry.videoId, entry.isImage ? entry.imageIndex : null)));
+  await withHistoryLock(async () => {
+    const progress = await fetchProgressObject();
+    const list = progress[normalizeUsername(username)]?.[tabName];
+    if (!list?.some((key) => keys.has(key))) return;
+    progress[normalizeUsername(username)][tabName] = list.filter((key) => !keys.has(key));
+    await saveProgressObject(progress);
+  });
+}
 export async function loadProgressObject() {
   try {
-    const resp = await sendProgressMessage("GET", null);
-    const progress = resp.progress || {};
-    progressCache = progress;
-    progressCacheLastLoadedAt = Date.now();
+    const progress = await fetchProgressObject();
     console.log(
       "[Progress Storage] ✅ Loaded from background (IndexedDB):",
       Object.keys(progress).length,
@@ -185,27 +220,26 @@ export async function saveProgress(
     const normalizedUsername = normalizeUsername(username);
     if (!normalizedUsername || !tabName) return;
 
-    const progress =
-      progressCache && progressCacheLastLoadedAt
-        ? progressCache
-        : await loadProgressObject();
-    if (!progress[normalizedUsername]) {
-      progress[normalizedUsername] = {};
-    }
-    progress[normalizedUsername][tabName] = Array.isArray(videoIdsArray)
-      ? videoIdsArray
-      : [];
-
-    // Store collection URL metadata if provided
-    if (collectionUrl) {
-      const metadataKey = `_${tabName}_url`;
-      if (!progress[normalizedUsername]._metadata) {
-        progress[normalizedUsername]._metadata = {};
+    await withHistoryLock(async () => {
+      const progress = await fetchProgressObject();
+      if (!progress[normalizedUsername]) {
+        progress[normalizedUsername] = {};
       }
-      progress[normalizedUsername]._metadata[metadataKey] = collectionUrl;
-    }
+      progress[normalizedUsername][tabName] = Array.isArray(videoIdsArray)
+        ? videoIdsArray
+        : [];
 
-    await saveProgressObject(progress);
+      // Store collection URL metadata if provided
+      if (collectionUrl) {
+        const metadataKey = `_${tabName}_url`;
+        if (!progress[normalizedUsername]._metadata) {
+          progress[normalizedUsername]._metadata = {};
+        }
+        progress[normalizedUsername]._metadata[metadataKey] = collectionUrl;
+      }
+
+      await saveProgressObject(progress);
+    });
   } catch (err) {
     console.warn("[Progress Storage] Failed to save progress:", err);
   }
@@ -253,41 +287,14 @@ export async function appendVideoId(
 
     console.log("[Progress Tracking] Built key:", key);
 
-    const progress =
-      progressCache && progressCacheLastLoadedAt
-        ? progressCache
-        : await loadProgressObject();
-    if (!progress[normalizedUsername]) {
-      progress[normalizedUsername] = {};
-      console.log(
-        "[Progress Tracking] Created new user entry:",
-        normalizedUsername
-      );
-    }
-    if (!progress[normalizedUsername][tabName]) {
-      progress[normalizedUsername][tabName] = [];
-      console.log("[Progress Tracking] Created new tab entry:", tabName);
-    }
-
-    // Only add if not already present
-    if (!progress[normalizedUsername][tabName].includes(key)) {
-      progress[normalizedUsername][tabName].push(key);
-      console.log("[Progress Tracking] Added videoId to progress:", {
-        username: normalizedUsername,
-        tabName,
-        key,
-        totalCount: progress[normalizedUsername][tabName].length,
-      });
+    await withHistoryLock(async () => {
+      const progress = await fetchProgressObject();
+      const lists = (progress[normalizedUsername] ||= {});
+      const list = (lists[tabName] ||= []);
+      if (list.includes(key)) return;
+      list.push(key);
       await saveProgressObject(progress);
-      // Update cache immediately so subsequent checks see the new entry
-      progressCache = progress;
-      progressCacheLastLoadedAt = Date.now();
-    } else {
-      console.log("[Progress Tracking] VideoId already exists, skipping:", key);
-      // Still update cache to ensure it's fresh
-      progressCache = progress;
-      progressCacheLastLoadedAt = Date.now();
-    }
+    });
   } catch (err) {
     console.warn("[Progress Storage] Failed to append videoId:", err);
   }

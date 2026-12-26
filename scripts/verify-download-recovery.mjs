@@ -256,6 +256,19 @@ test("recommended paths preserve selected profile/list folders in progressive ba
   }
 });
 
+test("batch path previews match the paths the batch will use", () => {
+  const setup = filenameFixture();
+  for (const [tabName, collectionName] of [["reposts"], ["collection", "Beach Days"], ["playlist"]]) {
+    setup.state.downloading.accountBatch = null;
+    setup.state.scrapperDetails = { selectedTab: null, selectedCollectionName: null };
+    const preview = setup.render(filenameMedia, { options: { tabName, collectionName, profileBatch: true } });
+    setup.state.downloading.accountBatch = {};
+    setup.state.scrapperDetails = { selectedTab: tabName, selectedCollectionName: collectionName };
+    assert.equal(preview, setup.render(filenameMedia), tabName);
+    assert.match(preview, /\/@profile-owner\//);
+  }
+});
+
 test("default, missing fields, dotted stems, reserved names, and Unicode paths remain valid", () => {
   const setup = filenameFixture();
   setup.state.downloadPreferences.fullPathTemplate = null;
@@ -604,6 +617,62 @@ test("successful original downloads do not invoke recovery or show a dialog", as
   assert.equal(context.AppState.ui.reviewHasConfirmedDownload, undefined, "Accepted save requests are not completion evidence");
 });
 
+test("a page orphaned by an extension update asks once to refresh instead of retrying", async () => {
+  const source = utils.slice(utils.indexOf("export async function downloadURLToDisk("), utils.indexOf("export function displayFoundUrls("))
+    .replace("export async function ", "async function ");
+  for (const refresh of [true, false]) {
+    const events = [];
+    const context = vm.createContext({
+      downloadRecovery: { filename() {}, saveStarted() {}, saveResponded() {} },
+      AppState: { ui: {}, debug: { active: false }, downloading: {}, downloadPreferences: {} },
+      DOWNLOAD_ACTION_CODES: { refreshPage: "ERR_REFRESH_PAGE", stopBatch: "ERR_STOP_BATCH" },
+      createDownloadActionError: (code, message) => Object.assign(new Error(message), { code }),
+      uuid: () => "request", detectBrowserType: () => "chrome", displayFoundUrls() {},
+      fetch: async () => { events.push("fetch"); return { ok: true, headers: { get: () => null }, blob: async () => ({ size: 8 }) }; },
+      URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
+      postBlobDownloadRequest() {},
+      waitForBlobDownloadResponse: async () => ({ success: false, code: "ERR_EXTENSION_RELOADED" }),
+      showExtensionReloadedModal: async () => { events.push("ask"); return refresh; },
+      showDownloadFailureModal: () => assert.fail("Unexpected failure dialog"),
+      stopActiveBatchDownload: () => events.push("stop"),
+      window: { location: { reload: () => events.push("reload") } },
+      console: { warn() {}, error() {} },
+    });
+    vm.runInContext(source, context);
+    await assert.rejects(
+      vm.runInContext('downloadURLToDisk("https://cdn/video","file.mp4",{allowFailureModal:false,maxRetries:3})', context),
+      { code: refresh ? "ERR_REFRESH_PAGE" : "ERR_STOP_BATCH" },
+    );
+    assert.deepEqual(events, refresh ? ["fetch", "ask", "stop", "reload"] : ["fetch", "ask", "stop"]);
+  }
+});
+
+test("an extension update keeps the unfinished queue and rechecks earlier saves after refresh", async () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const url = "https://www.tiktok.com/@user";
+  const media = ["1", "2", "3"].map((videoId, index) => ({ videoId, authorId: "user", index }));
+  const recovery = new DownloadRecovery(() => storage, () => 1000);
+  await recovery.run(media, { kind: "all" }, { url, preferences: {}, scrapperDetails: {} }, async () => {
+    await recovery.file(media[0], {}, async () => {
+      recovery.saveStarted("a");
+      recovery.saveResponded("a", { success: true, downloadId: 7 });
+    });
+    await assert.rejects(recovery.file(media[1], {}, async () => {
+      recovery.saveStarted("b");
+      recovery.saveResponded("b", { success: false, code: "ERR_EXTENSION_RELOADED" });
+      recovery.prepareExtensionRefresh(false);
+      throw Object.assign(new Error("refresh"), { code: "ERR_REFRESH_PAGE" });
+    }));
+  });
+  const reloaded = new DownloadRecovery(() => storage, () => 2000);
+  const checkpoint = reloaded.read(url);
+  assert.equal(checkpoint.phase, "ready");
+  reloaded.adopt(checkpoint);
+  const queue = await reloaded.confirmSaves(async ids => ids.map(id => ({ id, state: "complete" })));
+  assert.deepEqual(queue.map(entry => entry.status), ["complete", "pending", "pending"]);
+});
+
 test("pending resumed files bypass old skip-downloaded history without changing the preference", async () => {
   const source = utils.slice(utils.indexOf("async function downloadSingleMediaAttempt("), utils.indexOf("async function prepareBatchMediaForDownload("));
   let saved = 0;
@@ -689,9 +758,11 @@ function progressFixture() {
     t, bindText, clearText: element => { element.textContent = ""; }, getLocale: () => "en", summarizeResume, ProgressiveBatch,
     sessionStorage: fixture().storage,
     setLocalizedButton: (element, key, icon, values = {}) => { element.textContent = t(key, values); },
-    document: { getElementById: () => button, createElement: tag => Object.assign(new Element(), { tagName: tag.toUpperCase() }) },
+    document: { getElementById: () => button, querySelector: () => null, createElement: tag => Object.assign(new Element(), { tagName: tag.toUpperCase() }) },
+    CSS: { escape: value => value },
     setButtonWithIcon: (element, text) => { element.textContent = text; },
     getActiveDownloadBatchType: () => "all", schedulePlaylistHeaderSync() {},
+    getCurrentPageUsername: () => "user", getDownloadFilePath: (media, { options }) => `@user/${options.tabName}/${media.videoId}.mp4`,
   });
   vm.runInContext(code, context);
   vm.runInContext(uiSource.slice(uiSource.indexOf("function renderResumeSummary("), uiSource.indexOf("const CHROME_EXTENSION_REVIEW_URL")), context);
@@ -1661,7 +1732,7 @@ test("collection dialog batches only confirmed collection posts, including photo
     collectCollectionItems: async () => entries,
     buildVideoLinkMeta: (item, index) => ({ ...item, index }),
     displayFoundUrls() {},
-    downloadAllLinks: async (button, options) => { queued = options; },
+    startDownloadAll: async (button, options) => { queued = options; },
     createModal: ({ children }) => {
       modal = document.createElement("div");
       modal.remove = () => {};
@@ -1686,6 +1757,111 @@ test("collection dialog batches only confirmed collection posts, including photo
   assert.deepEqual(Array.from(queued.links, media => media.videoId), ["101", "102"]);
   assert.equal(queued.links[1].isImage, true);
   assert.equal(setup.state.allItemsEverSeen["999"].id, "999");
+});
+
+async function historyTabs(count = 1, stored = {}) {
+  const source = (await readFile(new URL("../src/modules/storage/progress.js", import.meta.url), "utf8"))
+    .replaceAll("export async function ", "async function ").replaceAll("export function ", "function ");
+  const database = { value: stored };
+  let queue = Promise.resolve();
+  const locks = { request: (name, update) => { const run = queue.then(update); queue = run.catch(() => {}); return run; } };
+  const tabs = Array.from({ length: count }, () => {
+    const listeners = new Set();
+    const window = {
+      addEventListener: (type, listener) => listeners.add(listener),
+      removeEventListener: (type, listener) => listeners.delete(listener),
+      postMessage: ({ type, id, data }) => {
+        const action = type.replace("PROGRESS_REQUEST_", "");
+        setTimeout(() => {
+          if (action === "SET") database.value = JSON.parse(JSON.stringify(data.progress));
+          const progress = JSON.parse(JSON.stringify(database.value));
+          for (const listener of [...listeners]) listener({ source: window, data: { type: `PROGRESS_RESPONSE_${action}`, id, success: true, progress } });
+        }, 1);
+      },
+    };
+    const context = vm.createContext({ window, navigator: { locks }, setTimeout, clearTimeout, console: { log() {}, warn() {}, error() {} } });
+    vm.runInContext(source, context);
+    return context;
+  });
+  return { tabs, database };
+}
+
+test("download history from simultaneous tabs is merged and recognises posts from any list", async () => {
+  const { tabs, database } = await historyTabs(2, { user: { liked: ["9"] } });
+  await Promise.all(tabs.map(tab => tab.loadProgressObject()));
+  await Promise.all([tabs[0].appendVideoId("User", "videos", "1"), tabs[1].appendVideoId("user", "videos", "2"), tabs[0].appendVideoId("user", "videos", "7", 0)]);
+  assert.deepEqual([...database.value.user.videos].sort(), ["1", "2", "7:1"]);
+  const photo = { videoId: "7", isImage: true, imagePostImages: ["a", "b"] };
+  const find = media => tabs[1].findDownloadedIds("user", media).then(ids => [...ids]);
+  assert.deepEqual(await find([{ videoId: "1" }, { videoId: "9" }, { videoId: "3" }, photo]), ["1", "9"], "A partly saved photo post is not a duplicate");
+  await tabs[1].appendVideoId("user", "videos", "7", 1);
+  assert.deepEqual(await find([photo]), ["7"]);
+  assert.equal(await tabs[0].countDownloadedPosts("user", "videos"), 3);
+  await tabs[0].forgetDownloads("user", "videos", [{ videoId: "1", isImage: false }]);
+  assert.deepEqual(await find([{ videoId: "1" }, { videoId: "2" }]), ["2"], "Interrupted saves must be downloadable again");
+});
+
+test("a new list job skips recorded posts only when asked and retries interrupted saves", async () => {
+  const history = new Set(["1", "2"]);
+  const forgotten = [];
+  const run = async skipDownloaded => {
+    const setup = fixture();
+    const recovery = new DownloadRecovery(() => setup.storage, () => Date.now());
+    const saved = [];
+    const state = { downloading: {}, downloadPreferences: {}, scrapperDetails: { skipDownloaded: true, scrappingStage: "completed" }, leaderboard: {}, ui: {} };
+    const context = vm.createContext({
+      activeAccountBatch: null, ProgressiveBatch, sessionStorage: setup.storage, AbortController, AppState: state, downloadRecovery: recovery,
+      window: { location: { href: "https://www.tiktok.com/@user" } }, document: { getElementById: () => null }, DOM_IDS: {},
+      isExtensionEnabledSync: () => true, setNativeProgressiveList() {}, scheduleReviewPopup() {}, updateBatchDownloadProgress() {}, updateDownloadButtonLabelSimple() {},
+      getCurrentPageUsername: () => "user", detectCurrentTabName: () => "liked", console: { warn() {} },
+      findDownloadedIds: async (username, media) => new Set(media.map(item => item.videoId).filter(id => history.has(id))),
+      forgetDownloads: async (username, tab, entries) => forgotten.push(...entries.map(entry => entry.videoId)),
+      fetchAccountListPage: async () => ({ items: ["1", "2", "3", "4"].map(id => ({ id })), cursor: "end", hasMore: false }),
+      buildVideoLinkMeta: item => ({ videoId: item.id, url: `https://cdn/${item.id}`, videoSources: [{ url: `https://cdn/${item.id}`, audioStatus: "muxed" }] }),
+      getDownloadStatuses: async ids => ids.map(id => ({ id, state: id === 4 ? "interrupted" : "complete" })),
+      runRecoveryOperation: (links, options, callback) => recovery.run(links, options, setup.context, callback),
+      downloadAllLinksAttempt: async (button, { links }) => {
+        assert.equal(state.scrapperDetails.skipDownloaded, false, "A previous auto-scroll choice must not leak into this job");
+        for (const media of links) await recovery.file(media, {}, async () => {
+          saved.push(media.videoId);
+          recovery.saveStarted(media.videoId);
+          recovery.saveResponded(media.videoId, { success: true, downloadId: Number(media.videoId) });
+          return true;
+        });
+        return { stopped: false };
+      },
+    });
+    const code = utils.slice(utils.indexOf("export function getProgressiveListCheckpoint("), utils.indexOf("export function restoreDownloadRecovery("))
+      .replaceAll("export function ", "function ").replaceAll("export async function ", "async function ");
+    vm.runInContext(code, context);
+    const result = await vm.runInContext(`downloadAccountListBatches({scope:"liked:1",kind:"liked"},{skipDownloaded:${skipDownloaded}})`, context);
+    assert.equal(state.scrapperDetails.skipDownloaded, true);
+    return { saved, result };
+  };
+  const skipping = await run(true);
+  assert.deepEqual(skipping.saved, ["3", "4"]);
+  assert.equal(skipping.result.duplicates, 2);
+  assert.deepEqual(Array.from(skipping.result.completed), ["3"]);
+  assert.deepEqual(forgotten, ["4"]);
+  assert.deepEqual((await run(false)).saved, ["1", "2", "3", "4"]);
+});
+
+test("Download All asks about duplicates after a refresh and honours each choice", async () => {
+  for (const [choice, history, expected] of [["skip", ["1"], ["2"]], ["redownload", ["1"], ["1", "2"]], ["cancel", ["1"], null], ["skip", ["1", "2"], null], ["unasked", [], ["1", "2"]], ["unasked", null, ["1", "2"]]]) {
+    let started = null;
+    const state = { scrapperDetails: {}, downloadedURLs: ["u1"], allDirectLinks: [{ videoId: "1", url: "u1" }, { videoId: "2", url: "u2" }] };
+    const context = vm.createContext({
+      AppState: state, t, showToast() {}, console: { warn() {} }, notifyDownloadBusy: () => false,
+      getCurrentPageUsername: () => "user", detectCurrentTabName: () => "videos",
+      findDownloadedIds: async () => { if (!history) throw new Error("unavailable"); return new Set(history); },
+      showDownloadConfirmationModal: async (username, tab, count) => { assert.notEqual(choice, "unasked"); assert.equal(count, history.length); return choice; },
+      downloadAllLinks: async (button, options) => { started = Array.from(options.links, media => media.videoId); },
+    });
+    vm.runInContext(uiSource.slice(uiSource.indexOf("let checkingDuplicates"), uiSource.indexOf("function createDownloadAllButton(")), context);
+    await vm.runInContext("startDownloadAll({})", context);
+    assert.deepEqual(started, expected, choice);
+    assert.equal(state.downloadedURLs.length, choice === "redownload" ? 0 : 1);
+  }
 });
 
 test("overall download limits stop without another page and resume without duplicates", async () => {
@@ -1973,6 +2149,16 @@ test("download dialogs separate primary/cancel actions and pass overall limits i
     assert.ok(cancel.className.includes("secondary"));
     assert.ok(!submit.className.includes("secondary"));
     assert.equal(advanced.tagName, "DETAILS");
+    const location = form.children.find(child => child.className === "ettpd-batch-location");
+    const [, change, path] = location.children;
+    assert.match(path.textContent, /^Downloads\/@user\/collection\//);
+    let closePathWindow;
+    setup.context.createFilenameTemplateModal = ({ onClose }) => { closePathWindow = onClose; };
+    change.onclick();
+    setup.context.getDownloadFilePath = () => "new/place.mp4";
+    closePathWindow();
+    assert.equal(path.textContent, "Downloads/new/place.mp4", "The preview must follow a changed template");
+    assert.equal(started, undefined, "Changing the path must not start the download");
     assert.equal(limit.getAttribute("placeholder"), t("all"));
     assert.equal(submit.textContent, mode === "resume" ? "Resume download" : "Download All");
     if (mode !== "all") {
@@ -2012,7 +2198,7 @@ test("busy Download All remains clickable, shows a toast, and cannot start a sec
   const setup = progressFixture();
   const messages = [];
   let downloads = 0;
-  Object.assign(setup.context, { showToast: (title, message) => messages.push(message), downloadAllLinks: () => { downloads += 1; } });
+  Object.assign(setup.context, { showToast: (title, message) => messages.push(message), startDownloadAll: () => { downloads += 1; } });
   const guard = uiSource.slice(uiSource.indexOf("function notifyDownloadBusy("), uiSource.indexOf("async function showAccountBatchDialog("));
   const create = uiSource.slice(uiSource.indexOf("function createDownloadAllButton("), uiSource.indexOf("function getDownloadItemUrls("));
   vm.runInContext(guard + create, setup.context);
