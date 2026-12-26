@@ -1295,7 +1295,7 @@ label[for="ettpd-current-profile"] {
 
 /* Quiet while watching; full strength when the pointer is on the post, focused, or busy. */
 *:hover > .download-btn-container,
-:is(article, [data-e2e="feed-video"], [data-e2e="explore-item"], [data-e2e^="explore-hero-card"], [data-e2e="user-post-item"], [class*="DivCinemaModeContent"], [class*="DivPlayerContainer"], [class*="DivVideoWrapper"]):hover .download-btn-container,
+:is(article, [data-e2e="feed-video"], [data-e2e="explore-item"], [data-e2e^="explore-hero-card"], [data-e2e$="-item"], [data-e2e="video-detail-related-video"], [class*="DivCinemaModeContent"], [class*="DivPlayerContainer"], [class*="DivVideoWrapper"]):hover .download-btn-container,
 .download-btn-container:hover,
 .download-btn-container:focus-within,
 .download-btn-container:has([data-download-active="true"]) {

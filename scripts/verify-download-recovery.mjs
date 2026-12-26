@@ -2155,6 +2155,46 @@ test("Explore scanner and global cleanup retain active progress but keep idle co
   assert.equal(created, 0);
 });
 
+test("posts are read from React-held items when TikTok's class names are opaque", () => {
+  const held = id => ({ next: null, memoizedState: { current: { value: { id, author: "tiktok", video: { playAddr: "https://cdn/v.mp4" } } } } });
+  class Element {
+    constructor(id, fiberId) {
+      this.id = "";
+      this.className = "css-1elecdr e1g2vm160";
+      this.postId = id;
+      this.__reactFiber$x = { memoizedProps: { id }, memoizedState: null, return: { memoizedProps: {}, memoizedState: { memoizedState: null, next: held(fiberId) } } };
+    }
+    querySelector() { return { getAttribute: () => `https://www.tiktok.com/@tiktok/video/${this.postId}` }; }
+  }
+  const cards = [new Element("7722257662485875999", "7722257662485875999"), new Element("111", "222")];
+  const context = vm.createContext({
+    Element, cards, window: { location: { pathname: "/@tiktok" } },
+    document: { querySelectorAll: selector => selector.includes('[data-e2e$="-item"]') ? cards : [] },
+  });
+  const code = utils.slice(utils.indexOf("export function getRenderedPostsMetadata("), utils.indexOf("export function toTitleCase(")) +
+    utils.slice(utils.indexOf("function getReactFiber("), utils.indexOf("function looksLikeFiberMediaItem("));
+  vm.runInContext(code.replaceAll("export function ", "function "), context);
+  assert.deepEqual(Array.from(vm.runInContext("getRenderedPostsMetadata()", context), item => item.id), ["7722257662485875999"]);
+  assert.equal(vm.runInContext('findFiberItemById(cards[0], "7722257662485875999", 40).item.id', context), "7722257662485875999");
+  assert.equal(vm.runInContext('findFiberItemById(cards[1], "111", 40)', context), null, "Another card's post must never be returned");
+});
+
+test("moving between grid tiles adds a button even when TikTok already moved the shared player", () => {
+  const listeners = {};
+  const synced = [];
+  const tile = { hasButton: false, querySelector() { return this.hasButton ? {} : null; } };
+  const context = vm.createContext({
+    document: { addEventListener: (type, listener) => { listeners[type] = listener; } },
+    getHoverPostCard: node => node?.tile || null, removeAllInjectedDownloadButtons() {}, activeProfileGridItem: null,
+    syncProfileGridDownloadButton: item => { synced.push(item); item.hasButton = true; context.activeProfileGridItem = item; },
+  });
+  vm.runInContext(uiSource.slice(uiSource.indexOf("let profileGridHoverListenersBound"), uiSource.indexOf("function injectProfileGridDownloadButtons(")), context);
+  vm.runInContext("ensureProfileGridHoverListeners()", context);
+  listeners.mouseover({ target: { tile }, relatedTarget: { tile } });
+  listeners.mouseover({ target: { tile }, relatedTarget: { tile } });
+  assert.deepEqual(synced, [tile]);
+});
+
 test("cinema-mode detail views without articles still expose their enclosing player wrapper", () => {
   const wrapper = { id: "xgwrapper-10-7718381803966352653" };
   const playingRoot = {
@@ -2330,7 +2370,7 @@ test("native Likes, Favorites, and Reposts paginate their own grids instead of t
       getAccountUsername: () => "user", getProgressiveListCheckpoint: () => ({ completed: ["1"], skipped: [] }),
       getTabSpans: async () => ({ [kind]: { closest: () => tab } }),
       document: { querySelectorAll: selector => {
-        if (selector === '[class*="DivErrorContainer"], [class*="DivEmptyContainer"]') return [];
+        if (selector.includes("DivErrorContainer")) return [];
         assert.equal(selector, `div[data-e2e="${cardType}"]`); return cards;
       } },
       signal: new AbortController().signal, kind,

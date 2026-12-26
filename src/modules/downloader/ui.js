@@ -7864,7 +7864,19 @@ function isPersistentPlayerControl(container) {
   const wrapper = container.closest("div[id^='xgwrapper-']");
   const postId = wrapper?.id.match(/^xgwrapper-\d+-(\d+)$/)?.[1];
   if (!postId || !container.querySelector(`button.download-btn.${CSS.escape(postId)}`)) return false;
-  return !wrapper.closest('div[data-e2e="explore-item"], div[data-e2e="user-post-item"], div[id^="column-item-video-container-"]');
+  return !getHoverPostCard(wrapper) &&
+    !wrapper.closest('div[data-e2e="explore-item"], div[data-e2e="user-post-item"], div[id^="column-item-video-container-"]');
+}
+
+function getHoverPostCard(node) {
+  const card = node instanceof Element
+    ? node.closest('div[data-e2e$="-item"]:not([data-e2e="explore-item"]), div[data-e2e="video-detail-related-video"]')
+    : null;
+  if (!card || card.dataset.e2e === "user-post-item") return card;
+  // Layouts that still have readable class names are handled by the class-based card listeners.
+  return card.querySelector('[class*="DivCoverContainer"], [class*="DivPlayerWrapper"], [class*="DivPlayerContainer"]')
+    ? null
+    : card;
 }
 
 function removeIdleDownloadControl(container) {
@@ -8403,7 +8415,7 @@ function findAccountTab(kind, tabs) {
 
 function getAccountListNotice(tab) {
   if (tab?.getAttribute("aria-selected") !== "true") return null;
-  for (const element of document.querySelectorAll('[class*="DivErrorContainer"], [class*="DivEmptyContainer"]')) {
+  for (const element of document.querySelectorAll('[class*="DivErrorContainer"], [class*="DivEmptyContainer"], [data-e2e="user-page"] p:is([data-e2e$="-title"], [data-e2e$="-desc"])')) {
     const box = element.getBoundingClientRect();
     if (!box.width || !box.height) continue;
     const text = element.textContent?.trim() || "";
@@ -8875,7 +8887,16 @@ export function createMediaDownloadButtonForWrapper(wrapperEl, postId) {
     console.log("createMediaDownloadButtonForWrapper ", { wrapperEl, postId });
     return;
   }
-  const isImage = !wrapperEl.querySelector("video");
+  const getItem = () =>
+    AppState.allItemsEverSeen[postId] || findFiberItemById(wrapperEl, postId, 40)?.item;
+  const item = getItem();
+  const href = getPostLinkHrefFromElement(wrapperEl);
+  // Grid cards have no <video> until their preview starts, so its absence alone does not mean a photo.
+  const isImage = item
+    ? !!item.imagePost
+    : href
+      ? href.includes("/photo/")
+      : !wrapperEl.querySelector("video");
 
   const author =
     getVideoUsernameFromAllDirectLinks(postId) ||
@@ -8890,6 +8911,7 @@ export function createMediaDownloadButtonForWrapper(wrapperEl, postId) {
   const getMediaSrc = () => {
     if (isImage) {
       return (
+        buildVideoLinkMeta(getItem())?.imagePostImages?.[0] ||
         wrapperEl.querySelector("img")?.src ||
         wrapperEl
           .querySelector("source[type='image/avif']")
@@ -9147,6 +9169,7 @@ function getRelevantFeedWrappers() {
 function injectFeedWrapperDownloadButtons() {
   getRelevantFeedWrappers().forEach((wrapper) => {
     if (
+      getHoverPostCard(wrapper) ||
       wrapper.closest('div[data-e2e="explore-item"]') ||
       wrapper.closest('div[data-e2e="user-post-item"]') ||
       wrapper.closest("div[id^='column-item-video-container-']") ||
@@ -9223,14 +9246,7 @@ function syncProfileGridDownloadButton(item) {
 
   const playerContainer = getImageDivPlayerContainerDownward(item);
   const wrapper =
-    playerContainer?.parentElement?.parentElement || playerContainer;
-  if (!wrapper) {
-    removeAllInjectedDownloadButtons(item);
-    if (activeProfileGridItem === item) {
-      activeProfileGridItem = null;
-    }
-    return;
-  }
+    playerContainer?.parentElement?.parentElement || playerContainer || item;
 
   if (wrapper.querySelector(`button.download-btn.${CSS.escape(postId)}`)) {
     activeProfileGridItem = item;
@@ -9248,17 +9264,14 @@ function ensureProfileGridHoverListeners() {
     return;
   }
 
-  const getClosestProfileGridItem = (node) =>
-    node instanceof Element
-      ? node.closest('div[data-e2e="user-post-item"]')
-      : null;
+  const getClosestProfileGridItem = getHoverPostCard;
 
   document.addEventListener("mouseover", (event) => {
     const item = getClosestProfileGridItem(event.target);
     if (!item) return;
 
-    const relatedItem = getClosestProfileGridItem(event.relatedTarget);
-    if (relatedItem === item) return;
+    // TikTok moves one shared player into the entered tile, so relatedTarget can already be inside it.
+    if (activeProfileGridItem === item && item.querySelector(".download-btn")) return;
 
     syncProfileGridDownloadButton(item);
   });
