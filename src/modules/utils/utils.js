@@ -5726,8 +5726,10 @@ export async function getTabSpans(timeoutMs = 5000, intervalMs = 100) {
 
   try {
     const currentUserName = getCurrentPageUsername();
-    const user = JSON.parse(window.__UNIVERSAL_DATA_FOR_REHYDRATION__.innerHTML)
-      .__DEFAULT_SCOPE__["webapp.app-context"].user;
+    const scope =
+      JSON.parse(window.__UNIVERSAL_DATA_FOR_REHYDRATION__?.innerHTML || "{}")
+        .__DEFAULT_SCOPE__ || window.__$UNIVERSAL_DATA$__?.__DEFAULT_SCOPE__;
+    const user = scope?.["webapp.app-context"]?.user;
 
     const loggedInUsername = user ? user.uniqueId : null;
     isCurrentUserPageOwner = currentUserName === loggedInUsername;
@@ -5792,10 +5794,12 @@ export async function getTabSpans(timeoutMs = 5000, intervalMs = 100) {
       if (!span) return;
 
       const d = tab.querySelector("svg path")?.getAttribute("d") || "";
-      if (!result.videos && d.includes(sig.videos)) result.videos = span;
-      else if (!result.reposts && d.includes(sig.reposts))
+      const e2e = tab.getAttribute("data-e2e");
+      if (!result.videos && (e2e === "videos-tab" || d.includes(sig.videos)))
+        result.videos = span;
+      else if (!result.reposts && (e2e === "repost-tab" || d.includes(sig.reposts)))
         result.reposts = span;
-      else if (!result.favorites && d.includes(sig.favorites))
+      else if (!result.favorites && (e2e === "favorites-tab" || d.includes(sig.favorites)))
         result.favorites = span;
 
       // Public liked tab (visible to anyone if account exposes it)
@@ -6136,6 +6140,21 @@ export function getRenderedPostsMetadata() {
     });
   });
 
+  const heldPosts = collectScopedElements(
+    '[data-e2e$="-item"], [id^="xgwrapper-"]',
+    mediaDetailRoots,
+  )
+    .map((el) => {
+      const id =
+        el.id.match(/^xgwrapper-\d+-(\d+)$/)?.[1] ||
+        el
+          .querySelector('a[href*="/video/"], a[href*="/photo/"]')
+          ?.getAttribute("href")
+          ?.match(/\/(?:video|photo)\/(\d+)/)?.[1];
+      return id ? findHeldFiberItem(el, id) : null;
+    })
+    .filter(Boolean);
+
   const mergedPosts = new Map();
   const addPost = (media) => {
     const id = media?.id == null ? "" : String(media.id).trim();
@@ -6147,7 +6166,7 @@ export function getRenderedPostsMetadata() {
     }
   };
 
-  [...posts, ...gridPosts, ...storiesPosts].forEach(addPost);
+  [...posts, ...gridPosts, ...storiesPosts, ...heldPosts].forEach(addPost);
   return Array.from(mergedPosts.values());
 }
 
@@ -6743,12 +6762,34 @@ function searchFiberForItem(fiber, itemId, maxVisits = 20) {
   return null;
 }
 
+// TikTok keeps a card's post in an ancestor's `item` prop or in a hook ref ({ current: { value } }).
+function findHeldFiberItem(startEl, itemId, maxDepth = 30) {
+  const id = String(itemId || "");
+  if (!id) return null;
+  const matches = (item) =>
+    !!item && typeof item === "object" && String(item.id) === id && !!(item.video || item.imagePost);
+
+  let fiber = getReactFiber(startEl);
+  for (let depth = 0; fiber && depth < maxDepth; depth += 1, fiber = fiber.return) {
+    if (matches(fiber.memoizedProps?.item)) return fiber.memoizedProps.item;
+    let hook = fiber.memoizedState;
+    for (let index = 0; hook && typeof hook === "object" && "next" in hook && index < 40; index += 1, hook = hook.next) {
+      const value = hook.memoizedState?.current?.value;
+      if (matches(value)) return value;
+    }
+  }
+  return null;
+}
+
 /**
  * Main entry:
  * 1) Search downward from the element's fiber
  * 2) If not found, walk upward (fiber.return or DOM parent) and retry, still bounded by maxVisits
  */
 export function findFiberItemById(startEl, itemId, maxVisits = 20) {
+  const held = findHeldFiberItem(startEl, itemId);
+  if (held) return { item: held, path: "held" };
+
   let el = startEl;
   let fiber = getReactFiber(el);
 
