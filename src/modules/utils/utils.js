@@ -45,6 +45,8 @@ import {
   hasVideoIdInCache,
   loadProgressObject,
   getDownloadStatuses,
+  findDownloadedIds,
+  forgetDownloads,
 } from "../storage/progress.js";
 import {
   updateDownloaderList,
@@ -664,10 +666,15 @@ export function detectCurrentTabName() {
     }
   }
 
+  const selectedTab = document.querySelector('[role="tab"][aria-selected="true"]:is([data-e2e="videos-tab"], [data-e2e="repost-tab"], [data-e2e="favorites-tab"], [data-e2e="liked-tab"])');
+  if (selectedTab) {
+    return { "videos-tab": "videos", "repost-tab": "reposts", "favorites-tab": "favorites", "liked-tab": "liked" }[selectedTab.getAttribute("data-e2e")];
+  }
+
   // Check for liked tab (if user is on their own profile)
   try {
     const likedTab = getLikedTab();
-    if (likedTab && likedTab.offsetParent) {
+    if (likedTab && likedTab.offsetParent && likedTab.getAttribute("aria-selected") !== "false") {
       console.log("[Tab Detection] Detected liked tab");
       return "liked";
     }
@@ -1003,8 +1010,9 @@ export function getDownloadFilePath(
             sequenceNumber,
             isMultiImage,
             collectionName: sanitize(
-              AppState.scrapperDetails.selectedCollectionName || "collection",
+              options.collectionName || AppState.scrapperDetails.selectedCollectionName || "collection",
             ),
+            profileBatch: options.profileBatch,
           },
         )
       : `${DOWNLOAD_FOLDER_DEFAULT}@${
@@ -1024,10 +1032,10 @@ export function getDownloadFilePath(
 export const applyTemplate = (
   tpl,
   fieldValues,
-  { sequenceNumber, isMultiImage, collectionName },
+  { sequenceNumber, isMultiImage, collectionName, profileBatch = false },
 ) => {
   const tplHasTabName = /\{tabName(?:[:|}])/.test(tpl);
-  const isProfileBatch = !!AppState.downloading?.accountBatch ||
+  const isProfileBatch = profileBatch || !!AppState.downloading?.accountBatch ||
     AppState.scrapperDetails.isAutoBatchDownloading &&
     ["downloading", "ongoing"].includes(AppState.scrapperDetails.scrappingStage);
   const tabIsFolder = /(?:^|\/)\{tabName[^}]*\}(?=\/|$)/.test(tpl);
@@ -2606,6 +2614,13 @@ export function getProgressiveListCheckpoint(scope) {
   return new ProgressiveBatch(sessionStorage).read(scope);
 }
 
+async function forgetInterruptedDownloads(queue) {
+  const interrupted = queue.filter(entry => entry.status === "pending");
+  if (!interrupted.length) return;
+  try { await forgetDownloads(getCurrentPageUsername(), detectCurrentTabName(), interrupted); }
+  catch (error) { console.warn("[Download] history-unavailable", error.message); }
+}
+
 async function reconcileProgressiveChunk(store, scope) {
   const chunk = store.readChunk(scope);
   if (!chunk) return null;
@@ -2636,10 +2651,11 @@ async function reconcileProgressiveChunk(store, scope) {
     store.save(checkpoint);
   }
   store.recordChunk({ context: { progressiveScope: scope }, queue }, []);
+  await forgetInterruptedDownloads(queue);
   return queue;
 }
 
-export async function downloadAccountListBatches(source, { batchSize = 30, maxPosts, resume = false, onProgress } = {}) {
+export async function downloadAccountListBatches(source, { batchSize = 30, maxPosts, resume = false, skipDownloaded = false, onProgress } = {}) {
   if (activeAccountBatch || AppState.downloading.isDownloadingAll || downloadRecovery.runningFiles) {
     throw new Error("Finish or stop the current download before starting another list.");
   }
@@ -2653,6 +2669,10 @@ export async function downloadAccountListBatches(source, { batchSize = 30, maxPo
   AppState.downloading.accountBatch = job;
   const previousTab = AppState.scrapperDetails.selectedTab;
   const previousCollection = AppState.scrapperDetails.selectedCollectionName;
+  const previousSkip = AppState.scrapperDetails.skipDownloaded;
+  // Auto-scroll leaves its own choice behind; this job filters duplicates itself.
+  AppState.scrapperDetails.skipDownloaded = false;
+  let duplicates = 0;
   AppState.scrapperDetails.selectedTab = source.kind;
   if (source.kind === "collection") AppState.scrapperDetails.selectedCollectionName = source.title || "collection";
   let restored = null;
@@ -2692,7 +2712,7 @@ export async function downloadAccountListBatches(source, { batchSize = 30, maxPo
         while (job.paused && !job.stopped) await sleep(250);
         controller.signal.throwIfAborted();
         const omitted = [];
-        const links = items.map((item, index) => {
+        const available = items.map((item, index) => {
           const media = buildVideoLinkMeta(item, index);
           const hasSource = media?.isImage
             ? media.imagePostImages?.length && media.imagePostImages.every(url => /^https?:\/\//i.test(url))
@@ -2703,6 +2723,13 @@ export async function downloadAccountListBatches(source, { batchSize = 30, maxPo
           }
           return media;
         }).filter(Boolean);
+        const downloaded = !skipDownloaded ? new Set() : await findDownloadedIds(getCurrentPageUsername(), available).catch(error => {
+          console.warn("[Download] history-unavailable", error.message);
+          return new Set();
+        });
+        duplicates += downloaded.size;
+        omitted.push(...downloaded);
+        const links = available.filter(media => !downloaded.has(String(media.videoId)));
         if (!links.length) return { completed: [], skipped: omitted };
         const mainBtn = document.getElementById(DOM_IDS.DOWNLOAD_ALL_BUTTON);
         return runRecoveryOperation(links, { kind: source.kind }, async () => {
@@ -2720,6 +2747,7 @@ export async function downloadAccountListBatches(source, { batchSize = 30, maxPo
           });
           updateBatchDownloadProgress({ phase: "save", progress: null });
           const queue = await downloadRecovery.confirmSaves(ids => getDownloadStatuses(ids, true));
+          await forgetInterruptedDownloads(queue);
           const completed = [];
           const skipped = [...omitted];
           for (const item of items) {
@@ -2734,7 +2762,7 @@ export async function downloadAccountListBatches(source, { batchSize = 30, maxPo
       },
     });
     reviewCompleted = !result.stopped && (result.finished || result.limitReached);
-    return result;
+    return { ...result, duplicates };
   } finally {
     activeAccountBatch = null;
     setNativeProgressiveList(null);
@@ -2745,6 +2773,7 @@ export async function downloadAccountListBatches(source, { batchSize = 30, maxPo
     AppState.downloading.batchProgress = null;
     AppState.scrapperDetails.selectedTab = previousTab;
     AppState.scrapperDetails.selectedCollectionName = previousCollection;
+    AppState.scrapperDetails.skipDownloaded = previousSkip;
     updateDownloadButtonLabelSimple();
     if (reviewCompleted && !job.stopped && !controller.signal.aborted) scheduleReviewPopup();
   }
@@ -4247,6 +4276,16 @@ export async function downloadURLToDisk(url, filename, options = {}) {
           `❌ Download error [attempt ${attempt}/${maxRetries}]`,
           err,
         );
+
+      if (err?.code === "ERR_EXTENSION_RELOADED") {
+        const refresh = await showExtensionReloadedModal();
+        stopActiveBatchDownload();
+        if (refresh) window.location.reload();
+        throw createDownloadActionError(
+          refresh ? DOWNLOAD_ACTION_CODES.refreshPage : DOWNLOAD_ACTION_CODES.stopBatch,
+          "The extension was updated or reloaded while this page was open.",
+        );
+      }
 
       if (attempt < maxRetries) {
         if (getFreshUrl) {
@@ -6212,6 +6251,46 @@ export function showAlertModal(message, actionText = t("close"), onAction = null
       }
       resolve(true);
     });
+  });
+}
+
+function showExtensionReloadedModal() {
+  updateBatchDownloadProgress({ phase: "waiting", progress: null });
+  return new Promise((resolve) => {
+    const content = document.createElement("div");
+    content.className = "alert";
+    const title = document.createElement("h3");
+    bindText(title, "errorTitle");
+    const description = document.createElement("p");
+    bindText(description, "extensionUpdated");
+    content.append(title, description);
+
+    const refreshBtn = document.createElement("button");
+    refreshBtn.className = "ettpd-modal-button primary";
+    bindText(refreshBtn, downloadRecovery.canRefresh() ? "refreshResume" : "refresh");
+    const stopBtn = document.createElement("button");
+    stopBtn.className = "ettpd-modal-button secondary";
+    bindText(stopBtn, "stop");
+    const actions = document.createElement("div");
+    actions.className = "ettpd-modal-button-group";
+    actions.append(refreshBtn, stopBtn);
+
+    const overlay = createModal({ children: [content, actions], onClose: () => resolve(false) });
+    refreshBtn.onclick = () => {
+      try {
+        downloadRecovery.prepareExtensionRefresh(
+          AppState.downloading.pausedAll || AppState.scrapperDetails.paused,
+        );
+      } catch (error) {
+        console.warn("[Download] refresh-resume-storage-unavailable", { error: error.message });
+      }
+      overlay.remove();
+      resolve(true);
+    };
+    stopBtn.onclick = () => {
+      overlay.remove();
+      resolve(false);
+    };
   });
 }
 

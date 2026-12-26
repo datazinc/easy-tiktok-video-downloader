@@ -1136,6 +1136,8 @@ label[for="ettpd-current-profile"] {
 .ettpd-resume-summary dd { text-align: end; font-variant-numeric: tabular-nums; }
 .ettpd-resume-summary .ettpd-summary-unknown { grid-column: 1 / -1; text-align: start; }
 .ettpd-limit-hint { font-size: 12px; }
+.ettpd-batch-location { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; margin: 16px 0; font-size: 13px; }
+.ettpd-batch-location code { grid-column: 1 / -1; padding: 8px; border-radius: 4px; background: rgba(127, 127, 127, 0.15); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .ettpd-language-button { flex: 0 0 auto; }
 
 .ettpd-collection-download {

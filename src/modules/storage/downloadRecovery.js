@@ -93,6 +93,7 @@ export class DownloadRecovery {
     const save = this.saves.get(requestId);
     if (!save) return;
     if (response?.success && Number.isInteger(response.downloadId)) save.downloadId = response.downloadId;
+    else if (response?.code === "ERR_EXTENSION_RELOADED") this.saves.delete(requestId);
     else this.operation.unsafe = true;
     this.persistPaused();
   }
@@ -171,6 +172,25 @@ export class DownloadRecovery {
     operation.phase = "refreshing";
     this.persistPaused();
     return checkpoint;
+  }
+
+  /** Download statuses are unreachable from an orphaned page, so earlier saves are verified after the refresh. */
+  prepareExtensionRefresh(paused) {
+    const operation = this.operation;
+    if (this.canRefresh()) {
+      this.storage().setItem(RECOVERY_KEY, JSON.stringify({
+        ...operation,
+        refreshCount: 1,
+        phase: "ready",
+        saves: [...this.saves.values()],
+        paused: !!paused,
+        expiresAt: this.now() + RECOVERY_TTL_MS,
+      }));
+      operation.refreshCount = 1;
+    }
+    if (operation?.refreshCount !== 1) return;
+    operation.phase = "refreshing";
+    this.persistPaused();
   }
 
   read(url) {

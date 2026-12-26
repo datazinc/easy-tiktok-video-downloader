@@ -415,6 +415,11 @@ import { LANGUAGE_KEY, SUPPORTED_LOCALES } from "../modules/i18n/core.js";
         );
       }
 
+      if (!chrome.runtime?.id) {
+        reply({ success: false, error: "Extension context invalidated." });
+        return;
+      }
+
       // Map page actions to background actions
       const backgroundActionMap = {
         GET: "getProgress",
@@ -490,6 +495,16 @@ import { LANGUAGE_KEY, SUPPORTED_LOCALES } from "../modules/i18n/core.js";
       clearTimeout(watchdog);
       reply(out);
     };
+
+    // The runtime id disappears once the extension is updated or reloaded under an open page.
+    if (!chrome.runtime?.id) {
+      finish({
+        success: false,
+        code: "ERR_EXTENSION_RELOADED",
+        error: "Extension context invalidated.",
+      });
+      return;
+    }
 
     try {
       const browserName = detectBrowser();

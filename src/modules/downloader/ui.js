@@ -19,6 +19,7 @@ import {
   getPostInfoFrom,
   getUsernameFromPlayingArticle,
   getCurrentPageUsername,
+  detectCurrentTabName,
   getCurrentPlayingArticle,
   expectSmallViewer,
   getVideoUsernameFromAllDirectLinks,
@@ -77,6 +78,8 @@ import {
   setExtensionEnabled,
 } from "../utils/extensionState.js";
 import {
+  countDownloadedPosts,
+  findDownloadedIds,
   loadProgress,
   getAllProgress,
   saveProgress,
@@ -2787,6 +2790,37 @@ function applyCornerPosition(wrapper, position) {
   constrainWrapperToViewport(wrapper);
 }
 
+let checkingDuplicates = false;
+
+async function startDownloadAll(btn, options = {}) {
+  if (checkingDuplicates) return;
+  const username = getCurrentPageUsername();
+  const scanning = ["initiated", "ongoing", "downloading"].includes(AppState.scrapperDetails.scrappingStage);
+  // A running scan already asked about duplicates.
+  if (scanning || username === "😃") return downloadAllLinks(btn, options);
+
+  checkingDuplicates = true;
+  try {
+    let links = options.links?.length ? options.links : AppState.allDirectLinks || [];
+    let downloaded = new Set();
+    try { downloaded = await findDownloadedIds(username, links); }
+    catch (error) { console.warn("[Download] history-unavailable", error.message); }
+    if (downloaded.size) {
+      const choice = await showDownloadConfirmationModal(username, detectCurrentTabName(), downloaded.size);
+      if (choice === "cancel") return;
+      if (choice === "skip") links = links.filter((media) => !downloaded.has(String(media.videoId)));
+      if (!links.length) { showToast(t("noPosts"), t("alreadySaved")); return; }
+      if (choice === "redownload") {
+        const urls = new Set(links.map((media) => media.url));
+        AppState.downloadedURLs = AppState.downloadedURLs.filter((url) => !urls.has(url));
+      }
+    }
+    if (notifyDownloadBusy()) return;
+    AppState.scrapperDetails.skipDownloaded = false;
+    void downloadAllLinks(btn, { ...options, links });
+  } finally { checkingDuplicates = false; }
+}
+
 function createDownloadAllButton() {
   const container = document.createElement("div");
   container.id = DOM_IDS.DOWNLOAD_ALL_BUTTON + "-container";
@@ -2800,7 +2834,7 @@ function createDownloadAllButton() {
   btn.onclick = (e) => {
     e.stopPropagation();
     if (notifyDownloadBusy() || btn.disabled) return;
-    downloadAllLinks(btn);
+    return startDownloadAll(btn);
   };
 
   const pauseBtn = document.createElement("button");
@@ -6746,7 +6780,7 @@ export function createModalMorpheus({
   return overlay;
 }
 
-export function createFilenameTemplateModal() {
+export function createFilenameTemplateModal({ onClose } = {}) {
   const templates = getSavedTemplates();
   const presetTemplates = getPresetTemplates();
 
@@ -7182,7 +7216,7 @@ export function createFilenameTemplateModal() {
   );
 
   const unsubscribe = onLanguageChange(() => { if (layout.isConnected) renderPreviewAndErrors(); });
-  createModal({ children: [layout], onClose: unsubscribe });
+  createModal({ children: [layout], onClose: () => { unsubscribe(); onClose?.(); } });
   localizeMarkup(locationNote);
 }
 
@@ -8531,6 +8565,13 @@ function getCurrentProfileIdentity(username) {
   return null;
 }
 
+function getBatchPathPreview(source) {
+  const sample = Object.values(AppState.allItemsEverSeen || {}).find(item =>
+    item?.id && document.querySelector(`[data-e2e$="-item"] a[href$="/${CSS.escape(String(item.id))}"]`));
+  const media = sample ? buildVideoLinkMeta(sample) : { videoId: "7557564294825626893", authorId: source.username || getCurrentPageUsername(), desc: "", createTime: new Date() };
+  return `Downloads/${getDownloadFilePath(media, { options: { tabName: source.kind, collectionName: source.title, profileBatch: true } })}`;
+}
+
 async function showAccountBatchDialog(descriptor) {
   if (notifyDownloadBusy() || document.getElementById(DOM_IDS.MODAL_CONTAINER)) return;
   const originUrl = window.location.href;
@@ -8568,13 +8609,30 @@ async function showAccountBatchDialog(descriptor) {
   const resumeText = document.createElement("span");
   bindText(resumeText, "resumeSaved");
   resumeLabel.append(resume, resumeText);
+  const skipLabel = document.createElement("label");
+  skipLabel.className = "ettpd-checkbox-container";
+  const skip = document.createElement("input");
+  skip.type = "checkbox"; skip.name = "skipDownloaded"; skip.checked = true;
+  const skipText = document.createElement("span");
+  bindText(skipText, "skipDownloaded");
+  skipLabel.append(skip, skipText);
   const submit = document.createElement("button");
   submit.type = "submit"; submit.className = "ettpd-action-btn";
   const updateSubmitLabel = () => setLocalizedButton(submit,
     resume.checked ? "resume" : limit.value.trim() ? "download" : "downloadAll", "download");
   limit.value = "";
   updateSubmitLabel();
-  form.append(limitLabel, advanced, resumeLabel, submit);
+  const locationRow = document.createElement("div");
+  locationRow.className = "ettpd-batch-location";
+  const locationTitle = document.createElement("span");
+  bindText(locationTitle, "templateLocation");
+  const changeLocation = document.createElement("button");
+  changeLocation.type = "button"; changeLocation.className = "ettpd-pref-btn";
+  bindText(changeLocation, "change");
+  bindText(changeLocation, "templateTitle", {}, "title");
+  const locationPath = document.createElement("code");
+  locationRow.append(locationTitle, changeLocation, locationPath);
+  form.append(limitLabel, advanced, resumeLabel, skipLabel, locationRow, submit);
   const cancel = document.createElement("button");
   cancel.type = "button"; cancel.className = "ettpd-action-btn secondary"; bindText(cancel, "cancel");
   content.append(title, status, form, cancel);
@@ -8626,9 +8684,19 @@ async function showAccountBatchDialog(descriptor) {
     if (controller.signal.aborted) return;
     if (window.location.href !== originUrl) { bindText(status, "pageChanged"); return; }
     source.title = descriptor.title;
+    const updateLocation = () => { locationPath.textContent = getBatchPathPreview(source); };
+    updateLocation();
+    changeLocation.onclick = () => createFilenameTemplateModal({ onClose: updateLocation });
+    void Promise.resolve()
+      .then(() => countDownloadedPosts(getCurrentPageUsername(), source.kind === "collection" ? source.title : source.kind))
+      .then(count => {
+        if (count) bindText(skipText, "displayName", () => ({ name: `${t("skipDownloaded")} (${new Intl.NumberFormat(getLocale()).format(count)})` }));
+      })
+      .catch(error => console.warn("[Download] history-unavailable", error.message));
     const saved = getProgressiveListCheckpoint(source.scope);
     const restartWarning = document.createElement("p");
     bindText(restartWarning, "restartWarning");
+    const updateRestartWarning = () => { restartWarning.hidden = resume.checked || skip.checked; };
     const limitHint = document.createElement("p");
     limitHint.className = "ettpd-limit-hint";
     bindText(limitHint, "limitNote");
@@ -8657,12 +8725,13 @@ async function showAccountBatchDialog(descriptor) {
       updateSubmitLabel();
       bindText(limitTitle, resume.checked ? "totalLimit" : "maxPosts");
       updateAllowance();
-      restartWarning.hidden = resume.checked;
+      updateRestartWarning();
     };
+    skip.onchange = updateRestartWarning;
     updateSubmitLabel();
     bindText(limitTitle, resume.checked ? "totalLimit" : "maxPosts");
     updateAllowance();
-    restartWarning.hidden = resume.checked;
+    updateRestartWarning();
     bindText(status, saved ? saved.finished ? "summaryFinished" : "summaryPaused" : "ready");
     if (saved) {
       content.insertBefore(renderResumeSummary(saved), form);
@@ -8682,9 +8751,10 @@ async function showAccountBatchDialog(descriptor) {
       controller.abort(); modal.remove();
       AppState.ui.isDownloaderClosed = false;
       displayFoundUrls({ forced: true });
-      void downloadAccountListBatches(source, { batchSize, maxPosts, resume: resume.checked }).then(result => {
-        if (result.finished && !result.completed.length) showToast(t("noPosts"), t("empty"));
-        else showToast(t(result.limitReached ? "limitReached" : result.finished ? "finished" : "paused"), `${t("savedCount", { count: result.completed.length })}. ${t(result.finished ? "summaryFinished" : "summaryPaused")}`);
+      void downloadAccountListBatches(source, { batchSize, maxPosts, resume: resume.checked, skipDownloaded: skip.checked }).then(result => {
+        const duplicates = result.duplicates ? `${t("alreadySaved")}: ${new Intl.NumberFormat(getLocale()).format(result.duplicates)}. ` : "";
+        if (result.finished && !result.completed.length) showToast(t("noPosts"), duplicates || t("empty"));
+        else showToast(t(result.limitReached ? "limitReached" : result.finished ? "finished" : "paused"), `${duplicates}${t("savedCount", { count: result.completed.length })}. ${t(result.finished ? "summaryFinished" : "summaryPaused")}`);
       }).catch(error => {
         if (error.name !== "AbortError") showToast(t("paused"), t(error.code === "LIST_PRIVATE" ? "private" : "unavailable"));
       });
@@ -8833,7 +8903,7 @@ async function showCollectionDownloadDialog(collection, trigger) {
       displayFoundUrls({ forced: true });
       close();
       modal.remove();
-      void downloadAllLinks(document.getElementById(DOM_IDS.DOWNLOAD_ALL_BUTTON), {
+      void startDownloadAll(document.getElementById(DOM_IDS.DOWNLOAD_ALL_BUTTON), {
         links: available.map(entry => entry.media), batchType: "collection",
       });
     };
