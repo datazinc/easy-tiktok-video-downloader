@@ -4490,6 +4490,7 @@ function getResolutionDetails({
 }
 
 function getStandardDownloadTitle(media) {
+  if (media?.isImage) return t("photoTitle");
   return t("standardTitle", { resolution: getResolutionDetails({
     width: media?.videoWidth,
     height: media?.videoHeight,
@@ -4698,7 +4699,7 @@ function setButtonLabelWithQuality(button, label, media) {
   button.appendChild(caption);
   const badge = createQualityBadge(media);
   if (badge) button.appendChild(badge);
-  button.title = getStandardDownloadTitle(media);
+  button.title = media?.isImage ? t("downloadImages") : getStandardDownloadTitle(media);
 }
 
 function updateCurrentVideoButton(btn, experimentalHdBtn, items = []) {
@@ -4855,7 +4856,7 @@ export function showStatsSpan() {
   wrapper.appendChild(span);
 }
 
-function getExtensionVersion() {
+export function getExtensionVersion() {
   try {
     const pageVersion = document.documentElement?.getAttribute(
       "data-ettpd-extension-version",
@@ -7971,7 +7972,7 @@ function createDownloadButton({
   btn.dataset.wrapperId = wrapperId;
   btn._getDisplayedMedia = getDisplayedMedia;
   btn.title = getStandardDownloadTitle(getOverlayMedia());
-  bindText(btn, isImage ? "downloadImages" : "download", {}, "aria-label");
+  bindText(btn, isImage ? "photoTitle" : "download", {}, "aria-label");
   const preparationWindowMs = 20000;
   let preparing = false;
   let preparationAttempts = 0;
@@ -8039,9 +8040,7 @@ function createDownloadButton({
     const ready = refreshReadiness();
     if (!ready && !preparing && windowAttempts < 3 && Date.now() >= retryAfter && (preparationDeadline === null || Date.now() < preparationDeadline)) {
       const rect = parentEl.getBoundingClientRect();
-      const player = parentEl.querySelector("video");
-      const isOpenPost = window.location.pathname.endsWith(`/video/${videoId}`);
-      if ((isOpenPost || player && !player.paused) && rect.bottom > 0 && rect.top < window.innerHeight) {
+      if (rect.bottom > 0 && rect.top < window.innerHeight) {
         void prepareSource().catch(error => console.warn("[Download] source-readiness-failed", { videoId, error: error.message }));
       }
     }
@@ -8320,7 +8319,8 @@ async function showShortDramaBatchDialog(seriesId, trigger) {
   cancel.type = "button";
   cancel.className = "ettpd-action-btn secondary";
   bindText(cancel, "cancel");
-  form.append(range, submit);
+  const location = createSaveLocationRow();
+  form.append(range, location.row, submit);
   content.append(title, status, form, cancel);
   const close = () => {
     controller.abort();
@@ -8363,8 +8363,11 @@ async function showShortDramaBatchDialog(seriesId, trigger) {
       submit.disabled = !valid || !selected.length;
       const omitted = valid ? end - start + 1 - selected.length : 0;
       bindText(status, valid ? "episodeSelection" : "episodeRange", valid ? { count: selected.length, skipped: omitted } : {});
+      const { media } = selected[0] || available[0];
+      location.path.textContent = `Downloads/${getDownloadFilePath(media, { options: { bulk: true, quality: media.qualityLabel } })}`;
       return selected;
     };
+    location.change.onclick = () => createFilenameTemplateModal({ scope: "bulk", onClose: updateSelection });
     first.oninput = last.oninput = updateSelection;
     form.hidden = false;
     updateSelection();
@@ -8527,6 +8530,20 @@ function getCurrentProfileIdentity(username) {
   return null;
 }
 
+function createSaveLocationRow() {
+  const row = document.createElement("div");
+  row.className = "ettpd-batch-location";
+  const title = document.createElement("span");
+  bindText(title, "templateLocation");
+  const change = document.createElement("button");
+  change.type = "button"; change.className = "ettpd-pref-btn";
+  bindText(change, "change");
+  bindText(change, "templateTitle", {}, "title");
+  const path = document.createElement("code");
+  row.append(title, change, path);
+  return { row, change, path };
+}
+
 function getBatchPathPreview(source) {
   const sample = Object.values(AppState.allItemsEverSeen || {}).find(item =>
     item?.id && document.querySelector(`[data-e2e$="-item"] a[href$="/${CSS.escape(String(item.id))}"]`));
@@ -8584,16 +8601,7 @@ async function showAccountBatchDialog(descriptor) {
     resume.checked ? "resume" : limit.value.trim() ? "download" : "downloadAll", "download");
   limit.value = "";
   updateSubmitLabel();
-  const locationRow = document.createElement("div");
-  locationRow.className = "ettpd-batch-location";
-  const locationTitle = document.createElement("span");
-  bindText(locationTitle, "templateLocation");
-  const changeLocation = document.createElement("button");
-  changeLocation.type = "button"; changeLocation.className = "ettpd-pref-btn";
-  bindText(changeLocation, "change");
-  bindText(changeLocation, "templateTitle", {}, "title");
-  const locationPath = document.createElement("code");
-  locationRow.append(locationTitle, changeLocation, locationPath);
+  const { row: locationRow, change: changeLocation, path: locationPath } = createSaveLocationRow();
   form.append(limitLabel, advanced, resumeLabel, skipLabel, locationRow, submit);
   const cancel = document.createElement("button");
   cancel.type = "button"; cancel.className = "ettpd-action-btn secondary"; bindText(cancel, "cancel");
@@ -8920,12 +8928,12 @@ export function createMediaDownloadButtonForWrapper(wrapperEl, postId) {
     AppState.allItemsEverSeen[postId] || findFiberItemById(wrapperEl, postId, 40)?.item;
   const item = getItem();
   const href = getPostLinkHrefFromElement(wrapperEl);
-  // Grid cards have no <video> until their preview starts, so its absence alone does not mean a photo.
+  // Grid cards and video players can have no <video> yet, so its absence alone does not mean a photo.
   const isImage = item
     ? !!item.imagePost
     : href
       ? href.includes("/photo/")
-      : !wrapperEl.querySelector("video");
+      : !wrapperEl.id?.startsWith("xgwrapper-") && !wrapperEl.querySelector("video");
 
   const author =
     getVideoUsernameFromAllDirectLinks(postId) ||

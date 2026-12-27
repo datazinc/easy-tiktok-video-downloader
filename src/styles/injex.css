@@ -1765,6 +1765,9 @@ dialog.ettpd-language-dialog::backdrop {
   box-shadow: 0 20px 46px rgba(244, 67, 54, 0.45);
 }
 
+.ettpd-bug-report { margin: 12px 0 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.ettpd-bug-report:empty { display: none; }
+
 .ettpd-modal-button.discord,
 .ettpd-modal-button.discord:visited {
   background: linear-gradient(135deg, #5865f2, var(--ettpd-accent));
