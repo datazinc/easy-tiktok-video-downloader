@@ -892,13 +892,20 @@ export function setDownloadFolderName(folderName) {
   AppState.downloadPreferences.folderName = safePath;
 }
 
+function isBulkDownload() {
+  const kind = downloadRecovery.operation?.kind;
+  return !!kind && !["single", "images"].includes(kind);
+}
+
 export function getDownloadFilePath(
   media,
   { imageIndex = 0, options = {} } = {},
 ) {
   try {
+    const bulk = options.bulk ?? (options.profileBatch || isBulkDownload());
     const template =
       options.template ||
+      (bulk && AppState.downloadPreferences.bulkPathTemplate?.template) ||
       AppState.downloadPreferences.fullPathTemplate?.template ||
       getDefaultPresetTemplate()?.template;
     function getFieldMaxLength(template, fieldName) {
@@ -971,6 +978,21 @@ export function getDownloadFilePath(
     const quality = String(qualityValue || "SD").toLowerCase() === "hd"
       ? "HD"
       : "SD";
+    const hashtags = (media?.hashtags || []).map((tag) => {
+      const tagName = tag.name || tag;
+      // Add "#" prefix if it doesn't already start with "#"
+      const prefixedTag = tagName.startsWith("#") ? tagName : `#${tagName}`;
+      return sanitizeHashtag(prefixedTag);
+    });
+    const createTime = formattedDate(media.createTime);
+    const tabName = options.tabName || media.tabName || AppState.scrapperDetails.selectedTab || "";
+    const collectionName = sanitize(
+      options.collectionName || AppState.scrapperDetails.selectedCollectionName || tabName || "collection",
+    );
+    const list = tabName || (bulk ? detectCurrentTabName() : "");
+    const listName = ["collection", "playlist"].includes(list)
+      ? collectionName
+      : ["videos", "liked", "reposts", "favorites"].includes(list) ? toTitleCase(list) : sanitize(list);
     const fieldValues = {
       videoId: rawVideoId,
       authorUsername: sanitize(media.authorId),
@@ -980,19 +1002,15 @@ export function getDownloadFilePath(
       musicAuthor: sanitize(media.musicAuthor),
       views: sanitize(media.views),
       duration: sanitize(media.duration),
-      hashtags: (media?.hashtags || [])
-        .map((tag) => {
-          const tagName = tag.name || tag;
-          // Add "#" prefix if it doesn't already start with "#"
-          const prefixedTag = tagName.startsWith("#") ? tagName : `#${tagName}`;
-          return sanitizeHashtag(prefixedTag);
-        })
-        .join(""),
+      hashtags: hashtags.join(""),
+      hashtag: hashtags[0],
       createTime: sanitize(
-        media.createTime ? formattedDate(media.createTime) : "-",
+        media.createTime ? createTime : "-",
       ),
+      createMonth: createTime?.slice(0, 7),
       downloadTime: formattedDate(new Date()),
-      tabName: options.tabName || media.tabName || AppState.scrapperDetails.selectedTab || "",
+      tabName,
+      listName,
       isImage: media.isImage,
       isAd: media.isAd,
       quality,
@@ -1009,10 +1027,9 @@ export function getDownloadFilePath(
           {
             sequenceNumber,
             isMultiImage,
-            collectionName: sanitize(
-              options.collectionName || AppState.scrapperDetails.selectedCollectionName || "collection",
-            ),
-            profileBatch: options.profileBatch,
+            collectionName,
+            profileBatch: options.profileBatch ||
+              (bulk && /\{listName[:|}]/.test(fullTemplate) && getCurrentPageUsername() !== "😃"),
           },
         )
       : `${DOWNLOAD_FOLDER_DEFAULT}@${
@@ -1034,7 +1051,7 @@ export const applyTemplate = (
   fieldValues,
   { sequenceNumber, isMultiImage, collectionName, profileBatch = false },
 ) => {
-  const tplHasTabName = /\{tabName(?:[:|}])/.test(tpl);
+  const tplHasListFolder = /\{(?:tabName|listName)(?:[:|}])/.test(tpl);
   const isProfileBatch = profileBatch || !!AppState.downloading?.accountBatch ||
     AppState.scrapperDetails.isAutoBatchDownloading &&
     ["downloading", "ongoing"].includes(AppState.scrapperDetails.scrappingStage);
@@ -1070,7 +1087,7 @@ export const applyTemplate = (
       if (
         key === "authorUsername" &&
         fallbackRaw === ":profile:" &&
-        tplHasTabName &&
+        tplHasListFolder &&
         isProfileBatch
       ) {
         val = getCurrentPageUsername() || val;
@@ -2674,7 +2691,7 @@ export async function downloadAccountListBatches(source, { batchSize = 30, maxPo
   AppState.scrapperDetails.skipDownloaded = false;
   let duplicates = 0;
   AppState.scrapperDetails.selectedTab = source.kind;
-  if (source.kind === "collection") AppState.scrapperDetails.selectedCollectionName = source.title || "collection";
+  if (["collection", "playlist"].includes(source.kind)) AppState.scrapperDetails.selectedCollectionName = source.title || source.kind;
   let restored = null;
   let reviewCompleted = false;
   try {
@@ -4837,6 +4854,10 @@ export function saveSelectedTemplate() {
   localStorage.setItem(
     STORAGE_KEYS.SELECTED_FULL_PATH_TEMPLATE,
     JSON.stringify(AppState.downloadPreferences.fullPathTemplate),
+  );
+  localStorage.setItem(
+    STORAGE_KEYS.SELECTED_BULK_PATH_TEMPLATE,
+    JSON.stringify(AppState.downloadPreferences.bulkPathTemplate ?? null),
   );
 }
 

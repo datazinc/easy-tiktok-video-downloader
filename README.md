@@ -72,6 +72,8 @@ Pause takes effect before the next file; an in-flight save is allowed to finish.
 
 ## Filename Templates
 
+The path window has separate settings for single and bulk downloads. Pick how files are sorted into folders and what the file name includes; the preview shows where posts from the current page would go. Hand-written templates, saved templates and the eight presets are under Advanced. New installs sort bulk downloads by creator and list, while existing users keep one shared setting until they change it.
+
 All eight filename presets use the same renderer as the template editor preview. The recommended preset retains the selected profile and list folders during progressive batches, while each filename identifies the actual post author. Collection folders are expanded only when the tab token occupies a directory segment, so flat templates remain flat.
 
 File extensions follow the downloaded media type. Multi-image posts receive distinct image numbers even when the selected template omits the sequence token. Invalid/reserved filename characters and overlong UTF-8 path components are normalized safely; shortening preserves the end of the component for post IDs and quality labels. Existing downloaded files are not renamed.
