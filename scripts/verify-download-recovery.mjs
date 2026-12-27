@@ -269,7 +269,7 @@ test("only a fresh install or factory reset gives bulk downloads their own folde
     vm.runInContext(source, context);
     return { context, localStorage, bulk: () => vm.runInContext("AppState.downloadPreferences.bulkPathTemplate", context) };
   };
-  const fresh = load({});
+  const fresh = load({ [STORAGE_KEYS.EXTENSION_ENABLED]: "true" });
   assert.equal(fresh.bulk().template, DEFAULT_BULK_PATH_TEMPLATE.template);
   assert.equal(load({ ...fresh.localStorage, [STORAGE_KEYS.DOWNLOADS_ALL_TIME_COUNT]: "4" }).bulk().template, DEFAULT_BULK_PATH_TEMPLATE.template);
   const existing = load({ [STORAGE_KEYS.DOWNLOADS_ALL_TIME_COUNT]: "4" });
@@ -1283,7 +1283,7 @@ test("early overlay clicks keep a loading state until matching metadata arrives"
   Object.assign(fixture.state, { allItemsEverSeen: {}, allDirectLinks: [] });
   Object.assign(fixture.context, {
     parent, AbortSignal, CSS: { escape: value => value },
-    window: { innerHeight: 800 },
+    window: { innerHeight: 800, location: { pathname: "/@user" } },
     getDownloadActionLabel: () => "SD", getStandardDownloadTitle: () => "Download with audio",
     buildVideoLinkMeta: item => item,
     findFiberItemById: () => null,
@@ -1337,7 +1337,7 @@ function retryReadinessFixture() {
   parent.querySelector = selector => selector === "video" ? player : originalQuery(selector);
   Object.assign(setup.state, { allItemsEverSeen: {}, allDirectLinks: [] });
   Object.assign(setup.context, {
-    parent, AbortSignal, Date: { now: () => now }, CSS: { escape: value => value }, window: { innerHeight: 800 },
+    parent, AbortSignal, Date: { now: () => now }, CSS: { escape: value => value }, window: { innerHeight: 800, location: { pathname: "/@user" } },
     setTimeout: (callback, delay) => { const id = ++nextTimer; timers.set(id, { callback, at: now + delay }); return id; },
     clearTimeout: id => timers.delete(id),
     getDownloadActionLabel: () => "SD", getStandardDownloadTitle: () => "Download with audio",
@@ -1401,6 +1401,80 @@ test("failed preparation retries with a cooldown, caps automatic requests, and p
   assert.deepEqual(fixture.saves, [], "Preparing must not start a download");
   await fixture.click();
   assert.deepEqual(fixture.saves, ["https://cdn/video"]);
+});
+
+test("a paused post that is open prepares its source instead of staying on Preparing", async () => {
+  const fixture = retryReadinessFixture();
+  fixture.button._refreshSourceReadiness();
+  assert.equal(fixture.requests.length, 0, "Paused previews elsewhere must not send requests");
+  fixture.setup.context.window.location.pathname = "/@user/video/456";
+  fixture.button._refreshSourceReadiness();
+  assert.equal(fixture.requests.length, 0);
+  fixture.setup.context.window.location.pathname = "/@user/video/123";
+  fixture.result(fixture.ready);
+  fixture.button._refreshSourceReadiness();
+  await fixture.settle();
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(fixture.button.dataset.sourceState, "ready");
+});
+
+test("a ready button keeps its quality label while its post is missing from the page list", () => {
+  const fixture = retryReadinessFixture();
+  const { context, state } = fixture.setup;
+  context.getDownloadActionLabel = media => media?.qualityTier === "sd" ? "SD" : "Download";
+  fixture.local({ ...fixture.ready, qualityTier: "sd" });
+  fixture.button._refreshSourceReadiness();
+  const label = { textContent: "SD" };
+  const query = fixture.button.querySelector.bind(fixture.button);
+  fixture.button.querySelector = selector => selector === ".download-btn-label" ? label : query(selector);
+  fixture.button.classList = Object.assign(["download-btn", "7717394210655063316"], { contains: () => false });
+  fixture.button.closest = () => null;
+  context.document.querySelectorAll = () => [fixture.button];
+  Object.assign(context, { syncAccountDownloadControls: async () => {}, syncCollectionDownloadButton() {}, syncShortDramaDownloadButton() {} });
+  vm.runInContext(uiSource.slice(uiSource.indexOf("function refreshDownloadButtonQualityBadges("), uiSource.indexOf("export function createMediaDownloadButtonForWrapper(")), context);
+  for (const links of [[], [{ videoId: "456", qualityTier: "sd" }], []]) {
+    state.allDirectLinks = links;
+    vm.runInContext("refreshDownloadButtonQualityBadges()", context);
+    assert.equal(label.textContent, "SD");
+  }
+});
+
+test("an open photo never adds its button to another post's grid tile", () => {
+  const mounted = [];
+  const tile = { id: "", querySelector: selector => selector.startsWith("a[") ? { getAttribute: () => tile.href } : null };
+  const context = vm.createContext({
+    window: { location: { pathname: "/@user/photo/222" } }, findAncestor: () => tile,
+    extractVideoIdFromURL: () => "222", extractAuthorFromURL: () => "user", CSS: { escape: value => value },
+    createDownloadButton: options => mounted.push(options.videoId), picture: { querySelector: () => ({ src: "https://cdn/p.jpg" }) },
+  });
+  vm.runInContext(uiSource.slice(uiSource.indexOf("export function handleSingleImage("), uiSource.indexOf("export function scanAndInject(")).replace("export function ", "function ") +
+    uiSource.slice(uiSource.indexOf("function getProfileGridPostId("), uiSource.indexOf("function isProfileGridItemHovered(")), context);
+  tile.href = "/@user/video/111";
+  vm.runInContext("handleSingleImage(picture)", context);
+  assert.deepEqual(mounted, []);
+  tile.href = "/@user/photo/222";
+  vm.runInContext("handleSingleImage(picture)", context);
+  assert.deepEqual(mounted, ["222"]);
+});
+
+test("a photo viewer keeps one button while its slides rotate", () => {
+  const buttons = new Set();
+  let slide = 0;
+  const swiper = { tagName: "DIV", id: "", querySelector: selector => {
+    if (selector.startsWith(".download-btn")) return buttons.size ? {} : null;
+    return selector.includes("swiper-slide-active") ? { tagName: "DIV", getAttribute: () => String(slide), querySelector: () => null } : null;
+  } };
+  let mounted = 0;
+  const context = vm.createContext({
+    window: { location: { href: "https://www.tiktok.com/@user/photo/222" } }, findAncestor: () => null,
+    extractVideoIdFromURL: () => "222", extractAuthorFromURL: () => "user", CSS: { escape: value => value },
+    getImageDivPlayerContainer: () => null, console: { log() {} }, swiper,
+    createDownloadButton: options => { assert.equal(options.parentEl, swiper); buttons.add(options.videoId); mounted += 1; },
+  });
+  vm.runInContext(uiSource.slice(uiSource.indexOf("export function handleSwiper("), uiSource.indexOf("export function handleSingleImage(")).replace("export function ", "function "), context);
+  swiper.getAttribute = () => null;
+  for (slide = 0; slide < 4; slide += 1) vm.runInContext("handleSwiper(swiper)", context);
+  assert.equal(mounted, 1);
 });
 
 test("unavailable buttons recover immediately from fresh matching local metadata without another request", async () => {
@@ -2422,6 +2496,39 @@ test("posts are read from React-held items when TikTok's class names are opaque"
   assert.deepEqual(Array.from(vm.runInContext("getRenderedPostsMetadata()", context), item => item.id), ["7722257662485875999"]);
   assert.equal(vm.runInContext('findFiberItemById(cards[0], "7722257662485875999", 40).item.id', context), "7722257662485875999");
   assert.equal(vm.runInContext('findFiberItemById(cards[1], "111", 40)', context), null, "Another card's post must never be returned");
+});
+
+test("the full post is preferred over the trimmed copy a player holds", () => {
+  const holder = (video, next) => ({ memoizedProps: {}, memoizedState: { next: null, memoizedState: { current: { value: { id: "123", video } } } }, return: next });
+  const full = holder({ playAddr: "https://cdn/v.mp4" }, null);
+  const context = vm.createContext({ both: { __reactFiber$x: holder({ cover: "c" }, full) }, trimmed: { __reactFiber$x: holder({ cover: "c" }, null) } });
+  vm.runInContext(utils.slice(utils.indexOf("function getReactFiber("), utils.indexOf("function looksLikeFiberMediaItem(")).replaceAll("export function ", "function "), context);
+  assert.equal(vm.runInContext('findHeldFiberItem(both, "123").video.playAddr', context), "https://cdn/v.mp4");
+  assert.equal(vm.runInContext('findHeldFiberItem(trimmed, "123").video.cover', context), "c");
+});
+
+test("address changes away from a profile redraw the auto-scroll panel once instead of doubling each time", async () => {
+  const listeners = new Set();
+  let redraws = 0;
+  const element = { style: {}, appendChild() {}, querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document: { getElementById: id => id === "panel" ? element : null, createElement: () => ({ appendChild() {} }) },
+    window: {
+      addEventListener: (name, callback) => { if (name === "locationchange") listeners.add(callback); },
+      removeEventListener: (name, callback) => { if (name === "locationchange") listeners.delete(callback); },
+    },
+    DOM_IDS: { DOWNLOADER_SCRAPPER_CONTAINER: "panel" }, STORAGE_KEYS, AppState: { ui: {}, scrapperDetails: { originalUsername: null } }, t,
+    isOnProfileOrCollectionPage: () => ({ isProfile: false }), getTabSpans: async () => ({}), getCurrentPageUsername: () => "user",
+    createStepperView: async () => { redraws += 1; return {}; }, lastTrackedUsername: null, replaceElementHtml() {},
+  });
+  vm.runInContext(uiSource.slice(uiSource.indexOf("let stopFollowingLocation"), uiSource.indexOf("/**\n * Show a confirmation modal when previous downloads")).replace("export async function ", "async function "), context);
+  await vm.runInContext("showScrapperControls()", context);
+  for (let change = 1; change <= 8; change += 1) {
+    for (const callback of [...listeners]) callback();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(listeners.size, 1);
+    assert.equal(redraws, change + 1);
+  }
 });
 
 test("moving between grid tiles adds a button even when TikTok already moved the shared player", () => {

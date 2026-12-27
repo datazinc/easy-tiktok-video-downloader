@@ -1414,9 +1414,17 @@ label[for="ettpd-current-profile"] {
 
 .ettpd-images-download-all-container {
   display: flex;
-  justify-content: space-around;
-  align-items: center;
+  justify-content: center;
+  align-items: stretch;
+  gap: 8px;
   width: 100%;
+  margin: 5px 0 10px;
+}
+
+.ettpd-images-download-all-container > .ettpd-tiktok-btn {
+  align-self: center;
+  flex-shrink: 0;
+  margin-right: 0;
 }
 
 .ettpd-view-btn span {

@@ -6006,7 +6006,8 @@ export function getRenderedPostsMetadata() {
       roots.push(root);
     };
 
-    pushRoot(currentArticle);
+    // Without an article the playing root sits inside its player wrapper, which carries the post ID.
+    pushRoot(currentArticle?.closest("[id^='xgwrapper-']") || currentArticle);
     nearbyArticles.forEach(pushRoot);
     return roots;
   };
@@ -6863,22 +6864,28 @@ function searchFiberForItem(fiber, itemId, maxVisits = 20) {
 }
 
 // TikTok keeps a card's post in an ancestor's `item` prop or in a hook ref ({ current: { value } }).
-function findHeldFiberItem(startEl, itemId, maxDepth = 30) {
+function findHeldFiberItem(startEl, itemId, maxDepth = 80) {
   const id = String(itemId || "");
   if (!id) return null;
-  const matches = (item) =>
-    !!item && typeof item === "object" && String(item.id) === id && !!(item.video || item.imagePost);
+  // Players also hold a trimmed copy of the post without any source, so keep looking past it.
+  let trimmed = null;
+  const matches = (item) => {
+    if (!item || typeof item !== "object" || String(item.id) !== id || !(item.video || item.imagePost)) return false;
+    if (item.imagePost || item.video.playAddr || item.video.bitrateInfo?.length) return true;
+    trimmed ||= item;
+    return false;
+  };
 
   let fiber = getReactFiber(startEl);
   for (let depth = 0; fiber && depth < maxDepth; depth += 1, fiber = fiber.return) {
     if (matches(fiber.memoizedProps?.item)) return fiber.memoizedProps.item;
     let hook = fiber.memoizedState;
-    for (let index = 0; hook && typeof hook === "object" && "next" in hook && index < 40; index += 1, hook = hook.next) {
+    for (let index = 0; hook && typeof hook === "object" && "next" in hook && index < 200; index += 1, hook = hook.next) {
       const value = hook.memoizedState?.current?.value;
       if (matches(value)) return value;
     }
   }
-  return null;
+  return trimmed;
 }
 
 /**
