@@ -2295,6 +2295,8 @@ async function hasEvidence(username, tabName) {
   }
 }
 
+let stopFollowingLocation = null;
+
 export async function showScrapperControls() {
   const scrapperContainer = document.getElementById(
     DOM_IDS.DOWNLOADER_SCRAPPER_CONTAINER,
@@ -2496,9 +2498,14 @@ export async function showScrapperControls() {
     }
   };
 
-  // Listen for location changes
+  // Each redraw replaces the previous listener; stacking them doubles the redraws on every address change.
+  stopFollowingLocation?.();
   window.addEventListener("locationchange", updateMessageOnLocationChange);
   window.addEventListener("popstate", updateMessageOnLocationChange);
+  stopFollowingLocation = () => {
+    window.removeEventListener("locationchange", updateMessageOnLocationChange);
+    window.removeEventListener("popstate", updateMessageOnLocationChange);
+  };
 
   return controls;
 }
@@ -5541,16 +5548,13 @@ function buildMediaListItem(media, options = {}) {
     downloadAllBtnContainer.appendChild(tiktokBtnContainer);
     setLocalizedButton(downloadAllBtn, "downloadImages", "down");
     downloadAllBtn.className = "ettpd-download-btn";
-    downloadAllBtn.style.marginBottom = "10px";
-    downloadAllBtn.style.marginTop = "5px";
 
     downloadAllBtn.onclick = (e) => downloadAllPostImagesHandler(e, media);
     downloadAllBtnContainer.appendChild(downloadAllBtn);
     if (canDownloadPhotoAsVideo(media)) {
-      const photoVideoBtn = createPhotoVideoButton(() => media, "ettpd-download-btn ettpd-photo-video-panel-btn");
-      photoVideoBtn.style.marginBottom = "10px";
-      photoVideoBtn.style.marginTop = "5px";
-      downloadAllBtnContainer.appendChild(photoVideoBtn);
+      downloadAllBtnContainer.appendChild(
+        createPhotoVideoButton(() => media, "ettpd-download-btn ettpd-photo-video-panel-btn"),
+      );
     }
     downloadBtnHolder.appendChild(downloadAllBtnContainer);
 
@@ -7946,10 +7950,9 @@ function createDownloadButton({
     buildVideoLinkMeta(AppState.allItemsEverSeen[videoId]),
     buildVideoLinkMeta(findFiberItemById(parentEl, videoId, 40)?.item),
   ]);
-  const buildDefaultMarkup = () => {
-    const media = (!isImage && getReadyMedia()) || getOverlayMedia();
-    return `<span class="download-btn-icon" aria-hidden="true"></span><span class="download-btn-label">${getDownloadActionLabel(media)}</span>`;
-  };
+  const getDisplayedMedia = () => (!isImage && getReadyMedia()) || getOverlayMedia();
+  const buildDefaultMarkup = () =>
+    `<span class="download-btn-icon" aria-hidden="true"></span><span class="download-btn-label">${getDownloadActionLabel(getDisplayedMedia())}</span>`;
 
   // Prevent duplicate buttons
   if (parentEl.querySelector(`.${CSS.escape(videoId)}`)) {
@@ -7966,6 +7969,7 @@ function createDownloadButton({
   btn.type = "button";
   btn.className = className;
   btn.dataset.wrapperId = wrapperId;
+  btn._getDisplayedMedia = getDisplayedMedia;
   btn.title = getStandardDownloadTitle(getOverlayMedia());
   bindText(btn, isImage ? "downloadImages" : "download", {}, "aria-label");
   const preparationWindowMs = 20000;
@@ -8036,7 +8040,8 @@ function createDownloadButton({
     if (!ready && !preparing && windowAttempts < 3 && Date.now() >= retryAfter && (preparationDeadline === null || Date.now() < preparationDeadline)) {
       const rect = parentEl.getBoundingClientRect();
       const player = parentEl.querySelector("video");
-      if (player && !player.paused && rect.bottom > 0 && rect.top < window.innerHeight) {
+      const isOpenPost = window.location.pathname.endsWith(`/video/${videoId}`);
+      if ((isOpenPost || player && !player.paused) && rect.bottom > 0 && rect.top < window.innerHeight) {
         void prepareSource().catch(error => console.warn("[Download] source-readiness-failed", { videoId, error: error.message }));
       }
     }
@@ -8895,14 +8900,11 @@ function refreshDownloadButtonQualityBadges() {
     );
     if (!videoId) return;
 
-    const media = AppState.allDirectLinks?.find(
-      (candidate) => String(candidate?.videoId) === videoId,
-    );
-    const qualityLabel = getDownloadActionLabel(media);
+    const media = button._getDisplayedMedia?.();
     const label = button.querySelector(".download-btn-label");
-    if (!qualityLabel || !label) return;
+    if (!media || !label) return;
 
-    label.textContent = qualityLabel;
+    label.textContent = getDownloadActionLabel(media);
     button.title = getStandardDownloadTitle(media);
     const container = button.closest(".download-btn-container");
     if (container) syncOverlayExperimentalHdButton(container, videoId);
@@ -10241,11 +10243,10 @@ export function handleSwiper(swiper) {
     swiper,
   });
 
+  // Slides rotate, so a button mounted in the active one would be added again for every slide.
   const section =
-    findAncestor(swiper, (el) => el.tagName === "SECTION") ||
-    swiper.querySelector("div.swiper-slide.swiper-slide-active");
+    findAncestor(swiper, (el) => el.tagName === "SECTION") || swiper;
 
-  if (!section) return;
   console.log("IMAGES_DL handleSwiper section found...", {
     section,
   });
@@ -10329,6 +10330,8 @@ export function handleSingleImage(picture) {
   const videoId = extractVideoIdFromURL(linkHref);
   const authorId = extractAuthorFromURL(linkHref);
   if (!videoId || !authorId) return;
+  // The profile grid stays behind an open photo, and its first tile is usually another post.
+  if (getProfileGridPostId(wrapper) !== videoId) return;
 
   if (wrapper.querySelector(`.download-btn.${CSS.escape(videoId)}`)) return;
 

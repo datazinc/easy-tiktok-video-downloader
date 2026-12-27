@@ -39,7 +39,9 @@ function safeParseRateDonateDates(jsonValue, fallback = {}) {
 function readBulkPathTemplate() {
   const stored = localStorage.getItem(STORAGE_KEYS.SELECTED_BULK_PATH_TEMPLATE);
   if (stored !== null) return safeParseJSON(stored, null);
-  const hasUsedExtension = Object.keys(localStorage).some((key) => key.startsWith("tik.tok::"));
+  // The content script writes EXTENSION_ENABLED before this runs, even on a fresh install.
+  const hasUsedExtension = Object.keys(localStorage).some((key) =>
+    key.startsWith("tik.tok::") && key !== STORAGE_KEYS.EXTENSION_ENABLED);
   const template = hasUsedExtension ? null : DEFAULT_BULK_PATH_TEMPLATE;
   localStorage.setItem(STORAGE_KEYS.SELECTED_BULK_PATH_TEMPLATE, JSON.stringify(template));
   return template;
