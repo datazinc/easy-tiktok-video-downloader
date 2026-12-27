@@ -12,6 +12,12 @@ import {
   STORAGE_KEYS,
   DOM_IDS,
   DOWNLOAD_FOLDER_DEFAULT,
+  DEFAULT_BULK_PATH_TEMPLATE,
+  PATH_FOLDERS,
+  PATH_NAME_PARTS,
+  DEFAULT_PATH_NAME_PARTS,
+  buildPathTemplate,
+  parsePathTemplate,
 } from "../state/constants.js";
 import {
   getDownloadFilePath,
@@ -51,6 +57,7 @@ import {
   shouldShowRatePopupLegacy,
   shouldShowRateDonatePopup,
   getRecommendedPresetTemplate,
+  getDefaultPresetTemplate,
   showShareOptions,
   buildVideoLinkMeta,
   findRecentPlaylistRequestUrl,
@@ -2622,16 +2629,8 @@ function explainerModal(tab) {
   `;
 
   applyBtn.onclick = () => {
-    // Update state first (your comment says saveTemplates needs it)
-    AppState.downloadPreferences.fullPathTemplate =
+    AppState.downloadPreferences.bulkPathTemplate =
       getRecommendedPresetTemplate();
-    const templates = getSavedTemplates();
-    const updated = templates.filter(
-      (t) => t.label !== AppState.downloadPreferences.fullPathTemplate.label,
-    );
-    updated.push(AppState.downloadPreferences.fullPathTemplate);
-    // First update the state, since it's needed by saveTemplates
-    saveTemplates(updated);
     saveSelectedTemplate();
 
     // Show success message instead of opening another modal
@@ -2660,7 +2659,7 @@ function explainerModal(tab) {
     width: 100%;
   `;
   configBtn.onclick = () => {
-    createFilenameTemplateModal();
+    createFilenameTemplateModal({ scope: "bulk" });
   };
 
   const actionsContainer = document.createElement("div");
@@ -6780,55 +6779,43 @@ export function createModalMorpheus({
   return overlay;
 }
 
-export function createFilenameTemplateModal({ onClose } = {}) {
-  const templates = getSavedTemplates();
-  const presetTemplates = getPresetTemplates();
-
-  const savedTemplateObj = AppState.downloadPreferences.fullPathTemplate || {};
-  const savedFullTemplate = savedTemplateObj.template || "";
-  const savedLabel = savedTemplateObj.label || "";
+export function createFilenameTemplateModal({ onClose, scope = "single", source = null } = {}) {
+  const preferences = AppState.downloadPreferences;
+  const toDraft = (template) => ({
+    label: template.label || "",
+    template: template.template || template.fullPathTemplate || "",
+    name: "",
+  });
+  const drafts = {
+    single: toDraft(preferences.fullPathTemplate?.label ? preferences.fullPathTemplate : getDefaultPresetTemplate()),
+    bulk: toDraft(preferences.bulkPathTemplate || DEFAULT_BULK_PATH_TEMPLATE),
+  };
+  let sameForBulk = !preferences.bulkPathTemplate;
+  let activeScope = scope;
+  const usesSingle = () => activeScope === "bulk" && sameForBulk;
+  const getDraft = () => drafts[usesSingle() ? "single" : activeScope];
 
   const layout = document.createElement("div");
-  layout.className = "layout";
-  layout.classList.add("ettpd-template-modal");
-
-  const templateHero = document.createElement("div");
-  templateHero.className = "ettpd-template-hero";
+  layout.className = "ettpd-template-modal";
 
   const templateTitle = document.createElement("div");
   templateTitle.className = "ettpd-template-title";
   bindText(templateTitle, "templateTitle");
 
-  const templateHeroCopy = document.createElement("p");
-  templateHeroCopy.className = "ettpd-template-hero-copy";
-  bindText(templateHeroCopy, "templateIntro");
-
-  templateHero.append(templateTitle, templateHeroCopy);
-
-  const locationNote = document.createElement("div");
-  locationNote.className = "ettpd-template-location";
-  replaceElementHtml(
-    locationNote,
-    `
-    <strong data-i18n="templateLocation"></strong>
-    <span data-i18n="${AppState.downloadPreferences.showFolderPicker ? "templatePickerLocation" : "templateDefaultLocation"}"></span>
-    <span data-i18n="templateSafePath"></span>
-    <code>@.dernful → @_dernful</code>
-    <code>Downloads/${escapeHtml(DOWNLOAD_FOLDER_DEFAULT)}/...</code>
-  `,
-  );
-
   const knownFields = [
     "videoId",
     "authorUsername",
     "authorNickname",
+    "listName",
     "desc",
     "createTime",
+    "createMonth",
     "downloadTime",
     "musicTitle",
     "musicAuthor",
     "views",
     "duration",
+    "hashtag",
     "hashtags",
     "sequenceNumber",
     "ad",
@@ -6837,154 +6824,164 @@ export function createFilenameTemplateModal({ onClose } = {}) {
     "tabName",
   ];
 
-  const instructions = document.createElement("div");
-  instructions.className = "ettpd-template-instructions";
-
   const tabNav = document.createElement("div");
   tabNav.className = "ettpd-template-tabs";
-
-  const tabContent = document.createElement("div");
-  tabContent.className = "ettpd-template-panel";
-
-  const tabConfig = [
-    {
-      key: "guide",
-      label: "guide",
-      body: `
-        <p class="ettpd-template-subtitle" data-i18n="templateSyntax"></p>
-        <code>{field} / {field|fallback} / {field:maxLen|fallback}</code>
-        <details class="ettpd-template-accordion">
-          <summary class="ettpd-template-summary" data-i18n="templateRules"></summary>
-          <ul class="ettpd-template-list">
-            <li><span data-i18n="templateExtensions"></span> <code>.jpeg / .mp4</code></li>
-            <li><span data-i18n="templateNumbering"></span> <code>{sequenceNumber|required}</code></li>
-            <li><span data-i18n="templateLength"></span> <code>{desc:40|no-desc} / {videoId:-4}</code></li>
-            <li><span data-i18n="templateSafePath"></span> <code>.name → _name</code></li>
-            <li><span data-i18n="templateContext"></span> <code>{ad}: ad / {mediaType}: image, video / {quality}: HD, SD / {tabName}: Videos, Reposts, Liked, Favorited</code></li>
-          </ul>
-        </details>
-      `,
-    },
-    {
-      key: "fields",
-      label: "fields",
-      body: `
-        <p class="ettpd-template-subtitle" data-i18n="templateSyntax"></p>
-        <p><strong data-i18n="fields"></strong></p>
-        <code class="ettpd-template-code">${knownFields.join(", ")}</code>
-        <div class="ettpd-template-grid">
-          ${knownFields.map(field => `<div><strong>{${field}}</strong><span data-i18n="field_${field}"></span></div>`).join("")}
-        </div>
-      `,
-    },
-  ];
-
-  const tabButtons = tabConfig.map((tab) => {
+  const tabButtons = [["single", "pathSingle"], ["bulk", "pathBulk"]].map(([key, messageKey]) => {
     const btn = document.createElement("button");
+    btn.type = "button";
     btn.className = "ettpd-template-tab";
-    btn.dataset.key = tab.key;
-    bindText(btn, tab.label);
-    btn.onclick = () => renderTab(tab.key);
+    btn.dataset.key = key;
+    bindText(btn, messageKey);
+    btn.onclick = () => { activeScope = key; render(); };
     tabNav.appendChild(btn);
     return btn;
   });
 
-  const renderTab = (key) => {
-    tabButtons.forEach((btn) =>
-      btn.classList.toggle("active", btn.dataset.key === key),
-    );
-    const section = tabConfig.find((tab) => tab.key === key);
-    replaceElementHtml(tabContent, section?.body || "");
-    localizeMarkup(tabContent);
+  const sameLabel = document.createElement("label");
+  sameLabel.className = "ettpd-checkbox-container";
+  const sameInput = document.createElement("input");
+  sameInput.type = "checkbox";
+  sameInput.name = "sameForBulk";
+  sameInput.checked = sameForBulk;
+  sameInput.onchange = () => { sameForBulk = sameInput.checked; render(); };
+  const sameText = document.createElement("span");
+  bindText(sameText, "pathSame");
+  sameLabel.append(sameInput, sameText);
+
+  const createChoiceGroup = (messageKey, className) => {
+    const group = document.createElement("fieldset");
+    group.className = "ettpd-path-group";
+    const legend = document.createElement("legend");
+    bindText(legend, messageKey);
+    const choices = document.createElement("div");
+    choices.className = className;
+    group.append(legend, choices);
+    return { group, choices };
+  };
+  const createChoice = (type, name, option) => {
+    const label = document.createElement("label");
+    label.className = "ettpd-path-choice";
+    const input = document.createElement("input");
+    input.type = type;
+    input.name = name;
+    input.value = option.id;
+    input.onchange = applyChoices;
+    const body = document.createElement("span");
+    const title = document.createElement("strong");
+    bindText(title, option.messageKey);
+    body.appendChild(title);
+    if (option.example) {
+      const example = document.createElement("code");
+      example.textContent = option.example;
+      body.appendChild(example);
+    }
+    label.append(input, body);
+    return { label, input };
   };
 
-  instructions.append(tabNav, tabContent);
-  renderTab("guide");
+  const folders = createChoiceGroup("pathFolders", "ettpd-path-folders");
+  const folderInputs = PATH_FOLDERS.map((option) => {
+    const { label, input } = createChoice("radio", "pathFolder", option);
+    folders.choices.appendChild(label);
+    return input;
+  });
+  const names = createChoiceGroup("pathFileName", "ettpd-path-names");
+  const nameInputs = PATH_NAME_PARTS.map((option) => {
+    const { label, input } = createChoice("checkbox", "pathName", option);
+    names.choices.appendChild(label);
+    return input;
+  });
 
-  const pickerLabel = document.createElement("div");
-  pickerLabel.className = "ettpd-template-section-label";
-  bindText(pickerLabel, "templateChoose");
+  function applyChoices(event) {
+    const isCustom = !parsePathTemplate(drafts[activeScope].template);
+    const folder = folderInputs.find((input) => input.checked)?.value || "flat";
+    const parts = isCustom && event.target.type === "radio"
+      ? DEFAULT_PATH_NAME_PARTS
+      : nameInputs.filter((input) => input.checked).map((input) => input.value);
+    drafts[activeScope] = { label: folder, template: buildPathTemplate(folder, parts), name: "" };
+    render();
+  }
 
   const comboSelect = document.createElement("select");
   comboSelect.className = "ettpd-template-select";
+  bindText(comboSelect, "templateChoose", {}, "aria-label");
 
-  const appendTemplateOptions = (selectEl, activeLabel) => {
-    selectEl.querySelectorAll("option").forEach((opt) => opt.remove());
-
+  const appendTemplateOptions = () => {
+    comboSelect.replaceChildren();
     const placeholder = document.createElement("option");
     bindText(placeholder, "templateChoose");
     placeholder.value = "";
-    selectEl.appendChild(placeholder);
+    comboSelect.appendChild(placeholder);
 
-    getSavedTemplates().forEach((template, index) => {
+    const appendOption = (template, value) => {
       const opt = document.createElement("option");
-      opt.value = `user-${index}`;
-      bindText(opt, template.label === activeLabel ? "templateActive" : "displayName", () => ({ name: templateDisplayName(template) }));
-      if (template.label === activeLabel) opt.selected = true;
-      selectEl.appendChild(opt);
-    });
+      opt.value = value;
+      bindText(opt, "displayName", () => ({ name: templateDisplayName(template) }));
+      comboSelect.appendChild(opt);
+    };
+    getSavedTemplates().forEach((template, index) => appendOption(template, `user-${index}`));
+    const separator = document.createElement("option");
+    bindText(separator, "presets");
+    separator.disabled = true;
+    comboSelect.appendChild(separator);
+    getPresetTemplates().forEach((template, index) => appendOption(template, `preset-${index}`));
+  };
+  appendTemplateOptions();
 
-    if (presetTemplates.length) {
-      const sep = document.createElement("option");
-      bindText(sep, "presets");
-      sep.disabled = true;
-      selectEl.appendChild(sep);
-
-      presetTemplates.forEach((template, index) => {
-        const opt = document.createElement("option");
-        opt.value = `preset-${index}`;
-        bindText(opt, template.label === activeLabel ? "templateActive" : "displayName", () => ({ name: templateDisplayName(template) }));
-        if (template.label === activeLabel) opt.selected = true;
-        opt.title = template.example;
-        selectEl.appendChild(opt);
-      });
-    }
+  const getSelectedTemplate = () => {
+    const [type, index] = comboSelect.value.split("-");
+    return (type === "user" ? getSavedTemplates() : getPresetTemplates())[Number.parseInt(index, 10)];
   };
 
-  appendTemplateOptions(comboSelect, savedLabel);
+  const findTemplateOption = (draft) => {
+    const matches = (template) => template.label === draft.label && (template.template || template.fullPathTemplate) === draft.template;
+    const saved = getSavedTemplates().findIndex(matches);
+    if (saved >= 0) return `user-${saved}`;
+    const preset = getPresetTemplates().findIndex(matches);
+    return preset >= 0 ? `preset-${preset}` : "";
+  };
+
+  comboSelect.onchange = () => {
+    const selected = getSelectedTemplate();
+    if (!selected) return;
+    drafts[activeScope] = toDraft(selected);
+    const isPresetName = getPresetTemplates().some((preset) => preset.label === selected.label);
+    if (!isPresetName) drafts[activeScope].name = selected.label;
+    render();
+  };
 
   const labelInput = document.createElement("input");
   labelInput.type = "text";
   labelInput.name = "label";
-  bindText(labelInput, "templateLabel", {}, "placeholder");
-  bindText(labelInput, "templateLabel", {}, "aria-label");
-  labelInput.value = savedLabel;
+  bindText(labelInput, "pathSaveName", {}, "placeholder");
+  bindText(labelInput, "pathSaveName", {}, "aria-label");
   labelInput.className = "ettpd-modal-input";
+  labelInput.oninput = () => { drafts[activeScope].name = labelInput.value; };
 
   const inputPathTemplate = document.createElement("input");
   inputPathTemplate.type = "text";
   inputPathTemplate.name = "template";
+  bindText(inputPathTemplate, "templateEdit", {}, "aria-label");
   inputPathTemplate.placeholder =
     "@/@{authorUsername|:profile:}/{tabName}/{videoId}-{desc|no-desc}.mp4";
-  inputPathTemplate.value = savedFullTemplate;
   inputPathTemplate.className = "ettpd-modal-input";
+  inputPathTemplate.oninput = () => {
+    const draft = drafts[activeScope];
+    drafts[activeScope] = { label: draft.name || "custom", template: inputPathTemplate.value.trim(), name: draft.name };
+    render();
+  };
 
   const error = document.createElement("div");
   error.className = "ettpd-modal-error";
-
-  const preview = document.createElement("div");
-  preview.className = "ettpd-template-preview";
-
-  const activeFullPathTemplate = document.createElement("div");
-  activeFullPathTemplate.className = "ettpd-template-active";
-  if (savedLabel && savedLabel === savedTemplateObj.label) {
-    bindText(activeFullPathTemplate, "templateActive", () => ({ name: templateDisplayName(savedTemplateObj) }));
-  }
-
-  const presetExample = document.createElement("code");
-  presetExample.className = "ettpd-template-example";
-
-  const saveBtn = document.createElement("button");
-  saveBtn.className = "ettpd-pref-btn";
-  bindText(saveBtn, "saveApply");
+  error.setAttribute("role", "alert");
 
   const deleteBtn = document.createElement("button");
+  deleteBtn.type = "button";
   deleteBtn.className = "ettpd-pref-btn danger";
   setLocalizedButton(deleteBtn, "templateDelete", "delete");
-  deleteBtn.style = "margin-right:15px;";
-  deleteBtn.disabled = !savedLabel;
 
   const validatePathTemplate = (tpl) => {
+    if (!tpl) return [t("templatePreviewEmpty")];
     const errs = [];
     if (tpl.startsWith("/") && !tpl.startsWith("@/@")) {
       errs.push(t("templateSafePath"));
@@ -7002,222 +6999,182 @@ export function createFilenameTemplateModal({ onClose } = {}) {
     return errs;
   };
 
-  function renderPreviewAndErrors() {
-    const tpl = inputPathTemplate.value.trim();
-    const errors = validatePathTemplate(tpl);
+  const advanced = document.createElement("details");
+  advanced.className = "ettpd-path-advanced";
+  const advancedTitle = document.createElement("summary");
+  bindText(advancedTitle, "advanced");
+  const fieldHelp = document.createElement("details");
+  replaceElementHtml(fieldHelp, `
+    <summary data-i18n="fields"></summary>
+    <p data-i18n="templateSyntax"></p>
+    <code>{field} / {field|fallback} / {field:maxLen|fallback}</code>
+    <div class="ettpd-template-grid">
+      ${knownFields.map(field => `<div><strong>{${field}}</strong><span data-i18n="field_${field}"></span></div>`).join("")}
+    </div>
+    <ul class="ettpd-template-list">
+      <li><span data-i18n="templateExtensions"></span> <code>.jpeg / .mp4</code></li>
+      <li><span data-i18n="templateNumbering"></span> <code>{sequenceNumber|required}</code></li>
+      <li><span data-i18n="templateLength"></span> <code>{desc:40|no-desc} / {videoId:-4}</code></li>
+      <li><span data-i18n="templateSafePath"></span> <code>.name → _name</code></li>
+      <li><span data-i18n="templateContext"></span> <code>{ad}: ad / {mediaType}: image, video / {quality}: HD, SD / {tabName}: Videos, Reposts, Liked, Favorited</code></li>
+    </ul>
+  `);
+  advanced.append(advancedTitle, comboSelect, inputPathTemplate, error, labelInput, deleteBtn, fieldHelp);
 
-    if (!tpl) {
-      error.textContent = "";
-      bindText(preview, "templatePreviewEmpty");
-      return;
-    }
+  const editor = document.createElement("div");
+  editor.className = "ettpd-path-editor";
+  const selectedTemplate = document.createElement("div");
+  editor.append(selectedTemplate, folders.group, names.group, advanced);
+  const options = document.createElement("div");
+  options.className = "ettpd-path-options";
+  options.append(sameLabel, editor);
 
-    if (errors.length) {
-      error.textContent = "";
-      const warningIcon = createIcon("warning", 16);
-      warningIcon.style.marginRight = "4px";
-      error.appendChild(warningIcon);
-      error.appendChild(document.createTextNode(errors.join("; ")));
-      clearText(preview);
-      return;
-    }
-
-    error.textContent = "";
-
-    const sample = {
-      videoId: "7557564294825626893",
-      authorId: "coolguy",
-      authorUsername: "coolguy",
-      authorNickname: "coolguy",
-      desc: "My best post ever that should be trimmed",
-      createTime: new Date(2020, 7, 23, 12, 1),
-      downloadTime: "2025-08-23_1201",
-      musicTitle: "Chill Vibes",
-      musicAuthor: "DJ Flow",
-      views: "10234",
-      duration: "30",
-      hashtags: [{ name: "fun" }, { name: "relax" }],
-      isAd: true,
-      isImage: false,
-      imagePostImages: ["img1", "img2", "img3", "img4"],
-      tabName: "Reposts",
-      quality: "HD",
-    };
-
-    const filename = getDownloadFilePath(sample, {
-      imageIndex: 3,
-      options: { template: tpl, tabName: sample.tabName, quality: sample.quality },
-    });
-    bindText(preview, "templatePreview", { path: filename });
+  const preview = document.createElement("section");
+  preview.className = "ettpd-path-preview";
+  const previewTitle = document.createElement("strong");
+  bindText(previewTitle, "pathPreview");
+  const tree = document.createElement("div");
+  tree.className = "ettpd-path-tree";
+  const previewNote = document.createElement("p");
+  bindText(previewNote, preferences.showFolderPicker ? "templatePickerLocation" : "templateDefaultLocation");
+  preview.append(previewTitle, tree, previewNote);
+  if (!AppState.allDirectLinks?.length) {
+    const sampleNote = document.createElement("p");
+    bindText(sampleNote, "pathSample");
+    preview.appendChild(sampleNote);
   }
 
-  comboSelect.onchange = () => {
-    const value = comboSelect.value;
-    if (!value) return;
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "ettpd-modal-button secondary";
+  bindText(cancelBtn, "cancel");
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "ettpd-modal-button primary";
+  bindText(saveBtn, "saveApply");
+  const footer = document.createElement("div");
+  footer.className = "ettpd-path-footer";
+  footer.append(cancelBtn, saveBtn);
 
-    const [type, indexStr] = value.split("-");
-    const index = Number.parseInt(indexStr, 10);
+  const body = document.createElement("div");
+  body.className = "ettpd-path-body";
+  body.append(options, preview);
+  layout.append(templateTitle, tabNav, body, footer);
 
-    let selected = null;
-    if (type === "user") {
-      selected = getSavedTemplates()[index];
-      deleteBtn.disabled = false;
-    } else {
-      selected = getPresetTemplates()[index];
-      deleteBtn.disabled = true;
-    }
-
-    if (!selected) {
-      console.warn("Invalid template selection:", value);
-      return;
-    }
-
-    inputPathTemplate.value = selected.template || selected.fullPathTemplate;
-    labelInput.value = selected.label;
-    bindText(activeFullPathTemplate, "templateSelected", () => ({ name: templateDisplayName(selected) }));
-    presetExample.textContent = selected.example
-      ? selected.example
-      : "";
-
-    renderPreviewAndErrors();
-  };
-
-  renderPreviewAndErrors();
-
-  const feedbackContainer = document.createElement("div");
-  feedbackContainer.className = "ettpd-reset-feedback";
-  feedbackContainer.style.textAlign = "center";
-
-  function showFeedback(text) {
-    replaceElementHtml(feedbackContainer, '<span data-i18n="applying"></span>');
-    layout.appendChild(feedbackContainer);
-    return new Promise((resolve) => {
-      setTimeout(() => {
-        replaceElementHtml(
-          feedbackContainer,
-          `<span>${escapeHtml(text)}</span>`,
-        );
-        setTimeout(() => {
-          feedbackContainer.remove();
-          displayFoundUrls({ forced: true });
-          resolve();
-        }, 1500);
-      }, 1500);
+  function render() {
+    const draft = getDraft();
+    const choices = parsePathTemplate(draft.template);
+    const errors = validatePathTemplate(draft.template);
+    tabButtons.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.key === activeScope);
+      btn.setAttribute("aria-pressed", String(btn.dataset.key === activeScope));
     });
+    sameLabel.hidden = activeScope !== "bulk";
+    editor.hidden = usesSingle();
+    folderInputs.forEach((input) => { input.checked = input.value === choices?.folder; });
+    nameInputs.forEach((input) => { input.checked = !!choices?.parts.includes(input.value); });
+    comboSelect.value = findTemplateOption(draft);
+    deleteBtn.hidden = !comboSelect.value.startsWith("user-");
+    if (inputPathTemplate.value.trim() !== draft.template) inputPathTemplate.value = draft.template;
+    if (labelInput.value !== draft.name) labelInput.value = draft.name;
+    selectedTemplate.hidden = !!choices;
+    bindText(selectedTemplate, "templateSelected", () => ({ name: comboSelect.value ? templateDisplayName(draft) : draft.template }));
+    if (!choices && !comboSelect.value) advanced.open = true;
+    error.textContent = errors.join("; ");
+    renderPathTree(tree, errors.length ? [] : getPreviewPaths(draft.template, activeScope === "bulk", source));
   }
 
-  saveBtn.onclick = async () => {
-    renderPreviewAndErrors();
-    if (error.textContent) {
+  function close() {
+    overlay.remove();
+    unsubscribe();
+    onClose?.();
+  }
+
+  saveBtn.onclick = () => {
+    const scopes = sameForBulk ? ["single"] : ["single", "bulk"];
+    const invalid = scopes.find((key) => validatePathTemplate(drafts[key].template).length);
+    if (invalid) {
+      activeScope = invalid;
+      render();
       showToast(t("errorTitle"), t("fixErrors"));
       return;
     }
-    if (!labelInput.value.trim()) {
-      showToast(t("errorTitle"), t("nameRequired"));
+    const named = scopes.map((key) => drafts[key]).filter((draft) => draft.name.trim());
+    if (named.some((draft) => getPresetTemplates().some((preset) => preset.label === draft.name.trim()))) {
+      showToast(t("templateLabel"), t("templateReserved"), 8000);
       return;
     }
-
-    const trimmedLabel = labelInput.value.trim();
-    const recommendedTemplate = getRecommendedPresetTemplate();
-
-    if (recommendedTemplate && trimmedLabel === recommendedTemplate.label) {
-      showToast(
-        t("templateLabel"),
-        t("templateReserved"),
-        8000,
-      );
+    for (const draft of named) {
+      draft.label = draft.name.trim();
+      saveTemplates([
+        ...getSavedTemplates().filter((template) => template.label !== draft.label),
+        { label: draft.label, template: draft.template },
+      ]);
     }
-
-    const newTemplate = {
-      label: trimmedLabel,
-      template: inputPathTemplate.value.trim(),
-    };
-    const updatedTemplates = getSavedTemplates().filter(
-      (template) => template.label !== newTemplate.label,
-    );
-    updatedTemplates.push(newTemplate);
-
-    AppState.downloadPreferences.fullPathTemplate = newTemplate;
-    saveTemplates(updatedTemplates);
+    const toSelection = ({ label, template }) => ({ label, template });
+    preferences.fullPathTemplate = toSelection(drafts.single);
+    preferences.bulkPathTemplate = sameForBulk ? null : toSelection(drafts.bulk);
     saveSelectedTemplate();
-    bindText(activeFullPathTemplate, "templateActive", () => ({ name: templateDisplayName(newTemplate) }));
-    presetExample.textContent = "";
-    deleteBtn.disabled = false;
-
-    appendTemplateOptions(comboSelect, newTemplate.label);
-    await showFeedback(t("templateSaved"));
+    close();
+    showToast(t("templateTitle"), t("templateSaved"));
+    displayFoundUrls({ forced: true });
   };
 
-  deleteBtn.onclick = async () => {
-    const value = comboSelect.value;
-    if (!value) {
-      showToast(t("errorTitle"), t("templateDeleteHint"));
-      return;
-    }
-    const [type, indexStr] = value.split("-");
-    const index = Number.parseInt(indexStr, 10);
-    if (type !== "user") {
-      showToast(t("errorTitle"), t("templateDeleteHint"));
-      return;
-    }
-
-    const currentTemplates = getSavedTemplates();
-    const removed = currentTemplates.splice(index, 1)[0];
-    if (!removed) {
-      showToast(t("errorTitle"), t("templateDeleteHint"));
-      return;
-    }
-
-    saveTemplates(currentTemplates);
-    labelInput.value = "";
-    inputPathTemplate.value = "";
-    clearText(activeFullPathTemplate);
-    presetExample.textContent = "";
-    comboSelect.value = "";
-    deleteBtn.disabled = true;
-    appendTemplateOptions(comboSelect, "");
-    renderPreviewAndErrors();
-    await showFeedback(t("templateDeleted", { name: removed.label }));
+  deleteBtn.onclick = () => {
+    const removed = getSelectedTemplate();
+    saveTemplates(getSavedTemplates().filter((template) => template.label !== removed.label));
+    drafts[activeScope].name = "";
+    appendTemplateOptions();
+    render();
+    showToast(t("templateTitle"), t("templateDeleted", { name: removed.label }));
   };
 
-  const inputsLabel = document.createElement("span");
-  inputsLabel.className = "ettpd-template-section-label";
-  bindText(inputsLabel, "templateEdit");
+  const unsubscribe = onLanguageChange(() => { if (layout.isConnected) render(); });
+  const overlay = createModal({ children: [layout], onClose: () => { unsubscribe(); onClose?.(); } });
+  overlay.classList.add("ettpd-path-overlay");
+  cancelBtn.onclick = close;
+  render();
+}
 
-  inputPathTemplate.addEventListener("input", renderPreviewAndErrors);
-  labelInput.addEventListener("input", () => (deleteBtn.disabled = false));
+function getPreviewPaths(template, bulk, source) {
+  const samples = [
+    { videoId: "7557564294825626893", authorId: "creator", desc: "Sunset walk", createTime: new Date(2026, 11, 4, 18, 30), hashtags: [{ name: "travel" }], musicTitle: "Chill Vibes", qualityLabel: "HD" },
+    { videoId: "7557564294825626894", authorId: "creator", desc: "City lights", createTime: new Date(2026, 10, 21, 20, 5), hashtags: [{ name: "night" }], musicTitle: "Night Drive" },
+    { videoId: "7557564294825626895", authorId: "friend", desc: "Photo diary", createTime: new Date(2026, 10, 2, 9, 15), hashtags: [{ name: "travel" }], musicTitle: "Chill Vibes", isImage: true, imagePostImages: ["1", "2"] },
+  ];
+  const options = { template, bulk };
+  if (bulk && source) Object.assign(options, { tabName: source.kind, collectionName: source.title, profileBatch: true });
+  const posts = AppState.allDirectLinks?.length ? AppState.allDirectLinks.slice(0, 5) : samples;
+  return posts.map((media) => getDownloadFilePath(media, { options }));
+}
 
-  const templateActionsContainer = document.createElement("div");
-  templateActionsContainer.style.cssText = `
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 15px;
-    margin-top: 10px;
-    flex-wrap: wrap;
-  `;
-  templateActionsContainer.appendChild(activeFullPathTemplate);
-  templateActionsContainer.appendChild(deleteBtn);
-  templateActionsContainer.appendChild(saveBtn);
-
-  layout.append(
-    templateHero,
-    locationNote,
-    instructions,
-    pickerLabel,
-    comboSelect,
-    presetExample,
-    inputsLabel,
-    labelInput,
-    inputPathTemplate,
-    error,
-    preview,
-    templateActionsContainer,
-  );
-
-  const unsubscribe = onLanguageChange(() => { if (layout.isConnected) renderPreviewAndErrors(); });
-  createModal({ children: [layout], onClose: () => { unsubscribe(); onClose?.(); } });
-  localizeMarkup(locationNote);
+function renderPathTree(container, paths) {
+  const root = new Map();
+  for (const path of paths) {
+    let folder = root;
+    const segments = path.split("/");
+    const file = segments.pop();
+    for (const segment of segments) {
+      if (!folder.get(segment)) folder.set(segment, new Map());
+      folder = folder.get(segment);
+    }
+    folder.set(file, null);
+  }
+  const createLevel = (entries) => {
+    const list = document.createElement("ul");
+    for (const [name, children] of entries) {
+      const item = document.createElement("li");
+      const label = document.createElement("span");
+      label.className = children ? "ettpd-path-folder" : "ettpd-path-file";
+      if (children) label.appendChild(createIcon("folder", 14));
+      label.appendChild(document.createTextNode(name));
+      item.appendChild(label);
+      if (children) item.appendChild(createLevel(children));
+      list.appendChild(item);
+    }
+    return list;
+  };
+  container.replaceChildren(createLevel(new Map([["Downloads", root]])));
 }
 
 export function createPreferencesBox() {
@@ -8686,7 +8643,7 @@ async function showAccountBatchDialog(descriptor) {
     source.title = descriptor.title;
     const updateLocation = () => { locationPath.textContent = getBatchPathPreview(source); };
     updateLocation();
-    changeLocation.onclick = () => createFilenameTemplateModal({ onClose: updateLocation });
+    changeLocation.onclick = () => createFilenameTemplateModal({ scope: "bulk", source, onClose: updateLocation });
     void Promise.resolve()
       .then(() => countDownloadedPosts(getCurrentPageUsername(), source.kind === "collection" ? source.title : source.kind))
       .then(count => {

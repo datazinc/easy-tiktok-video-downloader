@@ -1,5 +1,6 @@
 // state.js
 import {
+  DEFAULT_BULK_PATH_TEMPLATE,
   FILE_STORAGE_LOCATION_TEMPLATE_PRESETS,
   STORAGE_KEYS,
 } from "./constants.js";
@@ -32,6 +33,16 @@ function safeParseRateDonateDates(jsonValue, fallback = {}) {
     firstDownloadAt: normalizeTs(parsed.firstDownloadAt),
     reviewDelayDays: Number.isFinite(parsed.reviewDelayDays) ? parsed.reviewDelayDays : null,
   };
+}
+
+/** Only a fresh install starts with bulk folders; existing users keep saving where they already do. */
+function readBulkPathTemplate() {
+  const stored = localStorage.getItem(STORAGE_KEYS.SELECTED_BULK_PATH_TEMPLATE);
+  if (stored !== null) return safeParseJSON(stored, null);
+  const hasUsedExtension = Object.keys(localStorage).some((key) => key.startsWith("tik.tok::"));
+  const template = hasUsedExtension ? null : DEFAULT_BULK_PATH_TEMPLATE;
+  localStorage.setItem(STORAGE_KEYS.SELECTED_BULK_PATH_TEMPLATE, JSON.stringify(template));
+  return template;
 }
 
 function safeParseScrapperDetails(jsonValue, fallback = {}) {
@@ -239,6 +250,8 @@ const AppState = {
       localStorage.getItem(STORAGE_KEYS.SELECTED_FULL_PATH_TEMPLATE),
       FILE_STORAGE_LOCATION_TEMPLATE_PRESETS.find((it) => it.isDefault),
     ),
+    // null = bulk downloads use fullPathTemplate too
+    bulkPathTemplate: readBulkPathTemplate(),
     showFolderPicker: getBooleanFromStorage(STORAGE_KEYS.SHOW_FOLDER_PICKER),
     disableConfetti: getBooleanFromStorage(
       STORAGE_KEYS.DISABLE_CELEBRATION_CONFETTI,
@@ -373,6 +386,11 @@ export function resetAppStateToDefaults() {
   // Default template
   AppState.downloadPreferences.fullPathTemplate =
     FILE_STORAGE_LOCATION_TEMPLATE_PRESETS.find((it) => it.isDefault);
+  localStorage.setItem(
+    STORAGE_KEYS.SELECTED_BULK_PATH_TEMPLATE,
+    JSON.stringify(DEFAULT_BULK_PATH_TEMPLATE),
+  );
+  AppState.downloadPreferences.bulkPathTemplate = DEFAULT_BULK_PATH_TEMPLATE;
 
   console.log("AppState has been reset to defaults.");
 }

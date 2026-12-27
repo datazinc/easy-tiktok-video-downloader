@@ -32,7 +32,7 @@ const bindText = (element, key, values = {}, attribute = null) => {
 };
 
 const constantsSource = await readFile(new URL("../src/modules/state/constants.js", import.meta.url), "utf8");
-const { FILE_STORAGE_LOCATION_TEMPLATE_PRESETS, DOWNLOAD_FOLDER_DEFAULT, STORAGE_KEYS } = await import(`data:text/javascript;base64,${Buffer.from(constantsSource).toString("base64")}`);
+const { FILE_STORAGE_LOCATION_TEMPLATE_PRESETS, DOWNLOAD_FOLDER_DEFAULT, STORAGE_KEYS, DEFAULT_BULK_PATH_TEMPLATE, PATH_FOLDERS, PATH_NAME_PARTS, DEFAULT_PATH_NAME_PARTS, buildPathTemplate, parsePathTemplate } = await import(`data:text/javascript;base64,${Buffer.from(constantsSource).toString("base64")}`);
 
 test("first-run and factory-reset defaults enable HD and open the downloader while preserving explicit choices", async () => {
   const source = (await readFile(new URL("../src/modules/state/state.js", import.meta.url), "utf8"))
@@ -41,7 +41,7 @@ test("first-run and factory-reset defaults enable HD and open the downloader whi
   const storage = new Map();
   const load = () => {
     const context = vm.createContext({
-      STORAGE_KEYS, FILE_STORAGE_LOCATION_TEMPLATE_PRESETS, window: {},
+      STORAGE_KEYS, FILE_STORAGE_LOCATION_TEMPLATE_PRESETS, DEFAULT_BULK_PATH_TEMPLATE, window: {},
       localStorage: {
         getItem: key => storage.get(key) ?? null,
         setItem: (key, value) => storage.set(key, String(value)),
@@ -213,12 +213,13 @@ function filenameFixture(preset = FILE_STORAGE_LOCATION_TEMPLATE_PRESETS[0]) {
   };
   const context = vm.createContext({
     AppState: state, DOWNLOAD_FOLDER_DEFAULT, Date, TextEncoder,
+    downloadRecovery: { operation: null }, detectCurrentTabName: () => "videos",
     getDefaultPresetTemplate: () => FILE_STORAGE_LOCATION_TEMPLATE_PRESETS.find(preset => preset.isDefault),
     getCurrentPageUsername: () => "profile-owner",
     toTitleCase: value => String(value).replace(/\b\w/g, char => char.toUpperCase()),
     console: { error: error => { throw error; } },
   });
-  const code = utils.slice(utils.indexOf("export function getDownloadFilePath("), utils.indexOf("function getHttpUrls("))
+  const code = utils.slice(utils.indexOf("function isBulkDownload("), utils.indexOf("function getHttpUrls("))
     .replaceAll("export function ", "function ").replaceAll("export const ", "const ");
   vm.runInContext(code, context);
   return { state, context, render: (media, options = {}) => {
@@ -254,6 +255,64 @@ test("recommended paths preserve selected profile/list folders in progressive ba
     assert.ok(filename.startsWith(`${DOWNLOAD_FOLDER_DEFAULT}/@profile-owner/${folder}/`), filename);
     assert.match(filename, /actual\.author.*3022-HD\.mp4$/);
   }
+});
+
+test("only a fresh install or factory reset gives bulk downloads their own folders", async () => {
+  const source = (await readFile(new URL("../src/modules/state/state.js", import.meta.url), "utf8"))
+    .replace(/^import[\s\S]*?from "\.\/constants.js";\n/m, "")
+    .replaceAll("export function ", "function ").replace("export default AppState;", "");
+  const load = stored => {
+    const localStorage = Object.create({
+      getItem(key) { return this[key] ?? null; }, setItem(key, value) { this[key] = String(value); }, removeItem(key) { delete this[key]; },
+    }, Object.getOwnPropertyDescriptors(stored));
+    const context = vm.createContext({ STORAGE_KEYS, FILE_STORAGE_LOCATION_TEMPLATE_PRESETS, DEFAULT_BULK_PATH_TEMPLATE, window: {}, localStorage, console: { log() {}, warn() {} } });
+    vm.runInContext(source, context);
+    return { context, localStorage, bulk: () => vm.runInContext("AppState.downloadPreferences.bulkPathTemplate", context) };
+  };
+  const fresh = load({});
+  assert.equal(fresh.bulk().template, DEFAULT_BULK_PATH_TEMPLATE.template);
+  assert.equal(load({ ...fresh.localStorage, [STORAGE_KEYS.DOWNLOADS_ALL_TIME_COUNT]: "4" }).bulk().template, DEFAULT_BULK_PATH_TEMPLATE.template);
+  const existing = load({ [STORAGE_KEYS.DOWNLOADS_ALL_TIME_COUNT]: "4" });
+  assert.equal(existing.bulk(), null);
+  assert.equal(load({ ...existing.localStorage }).bulk(), null);
+  vm.runInContext("resetAppStateToDefaults()", existing.context);
+  assert.equal(existing.bulk().template, DEFAULT_BULK_PATH_TEMPLATE.template);
+});
+
+test("every folder and file name choice round-trips and never gives two posts the same path", () => {
+  const setup = filenameFixture();
+  for (const folder of PATH_FOLDERS) for (const parts of [[], DEFAULT_PATH_NAME_PARTS, PATH_NAME_PARTS.map(part => part.id)]) {
+    const template = buildPathTemplate(folder.id, parts);
+    assert.deepEqual(parsePathTemplate(template), { folder: folder.id, parts });
+    const posts = [filenameMedia, { ...filenameMedia, videoId: "7394627756635573023" }, { videoId: "7394627756635573024" }];
+    const paths = posts.map(media => setup.render(media, { options: { template, bulk: true } }));
+    for (const imageIndex of [0, 1]) paths.push(setup.render({ ...filenameMedia, isImage: true, imagePostImages: ["a", "b"] }, { imageIndex, options: { template, bulk: true } }));
+    assert.equal(new Set(paths).size, paths.length, template);
+    for (const path of paths) {
+      assert.ok(path.startsWith(`${DOWNLOAD_FOLDER_DEFAULT}/`), path);
+      assert.doesNotMatch(path, /[{}<>:"\\|?*]|missing-|undefined|\/\//, path);
+    }
+  }
+  for (const preset of FILE_STORAGE_LOCATION_TEMPLATE_PRESETS) assert.equal(parsePathTemplate(preset.template), null, preset.label);
+});
+
+test("bulk downloads use their own folders while single saves and photo sets do not", () => {
+  const setup = filenameFixture({ template: "single/{videoId}.mp4" });
+  setup.state.downloading.accountBatch = null;
+  setup.state.scrapperDetails = { selectedTab: null, selectedCollectionName: null };
+  setup.state.downloadPreferences.bulkPathTemplate = DEFAULT_BULK_PATH_TEMPLATE;
+  const during = kind => { setup.context.downloadRecovery.operation = kind ? { kind } : null; return setup.render(filenameMedia); };
+  for (const kind of [null, "single", "images"]) assert.equal(during(kind), `single/${filenameMedia.videoId}.mp4`, String(kind));
+  const root = `${DOWNLOAD_FOLDER_DEFAULT}/@profile-owner`;
+  for (const kind of ["all", "scrapper", "reposts"]) assert.ok(during(kind).startsWith(`${root}/Videos/`), during(kind));
+  setup.state.scrapperDetails = { selectedTab: "playlist", selectedCollectionName: "Beach Days" };
+  assert.ok(during("playlist").startsWith(`${root}/Beach-Days/`), during("playlist"));
+  setup.state.downloadPreferences.bulkPathTemplate = null;
+  assert.equal(during("playlist"), `single/${filenameMedia.videoId}.mp4`);
+  setup.state.downloadPreferences.bulkPathTemplate = DEFAULT_BULK_PATH_TEMPLATE;
+  setup.state.scrapperDetails = { selectedTab: null, selectedCollectionName: null };
+  setup.context.getCurrentPageUsername = () => "😃";
+  assert.ok(during("all").startsWith(`${DOWNLOAD_FOLDER_DEFAULT}/@actual.author/Videos/`), during("all"));
 });
 
 test("batch path previews match the paths the batch will use", () => {

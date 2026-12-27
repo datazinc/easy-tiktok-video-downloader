@@ -10,6 +10,7 @@ export const STORAGE_KEYS = {
   DOWNLOAD_FOLDER: "tik.tok::downloadFolder",
   FULL_PATH_TEMPLATES: "tik.tok::fullPathTemplates",
   SELECTED_FULL_PATH_TEMPLATE: "tik.tok::selectedFullPathTemplate",
+  SELECTED_BULK_PATH_TEMPLATE: "tik.tok::selectedBulkPathTemplate",
   CURRENT_TIER_PROGRESS: "tik.tok::tierProgress",
   RATE_DONATE_DATA: "tik.tok::rateDonateData",
   LAST_SUPPORTED_AT: "tik.tok::lastSupportedAt",
@@ -129,6 +130,49 @@ export const FILE_STORAGE_LOCATION_TEMPLATE_PRESETS = [
       "ad-@coolguy-Videos-2025-08-14_0110-You-cant-make-up-this-sht-739462775-1.mp4",
   },
 ];
+
+export const PATH_FOLDERS = [
+  { id: "creatorList", messageKey: "pathFolderCreatorList", path: "@{authorUsername|:profile:}/{listName|Posts}", example: "@creator/Reposts" },
+  { id: "creator", messageKey: "pathFolderCreator", path: "@{authorUsername|unknown}", example: "@creator" },
+  { id: "list", messageKey: "pathFolderList", path: "{listName|Posts}", example: "Summer-trip" },
+  { id: "month", messageKey: "pathFolderMonth", path: "{createMonth|undated}", example: "2026-12" },
+  { id: "hashtag", messageKey: "pathFolderHashtag", path: "{hashtag|no-hashtag}", example: "#travel" },
+  { id: "sound", messageKey: "pathFolderSound", path: "{musicTitle|unknown-sound}", example: "Chill-Vibes" },
+  { id: "media", messageKey: "pathFolderMedia", path: "{mediaType}s", example: "videos, images" },
+  { id: "flat", messageKey: "pathFolderFlat", path: "", example: DOWNLOAD_FOLDER_DEFAULT },
+];
+
+export const PATH_NAME_PARTS = [
+  { id: "creator", messageKey: "pathNameCreator", token: "@{authorUsername|unknown}" },
+  { id: "date", messageKey: "pathNameDate", token: "{createTime|-}" },
+  { id: "caption", messageKey: "pathNameCaption", token: "{desc:60|-}" },
+  { id: "quality", messageKey: "pathNameQuality", token: "{quality|SD}" },
+];
+
+export const DEFAULT_PATH_NAME_PARTS = ["creator", "date", "caption"];
+
+// The post ID and image number are always kept so two files never share a name.
+export function buildPathTemplate(folderId, partIds) {
+  const folder = PATH_FOLDERS.find((it) => it.id === folderId);
+  const tokens = PATH_NAME_PARTS.filter((it) => partIds.includes(it.id)).map((it) => it.token);
+  return `@/${folder.path ? `${folder.path}/` : ""}${[...tokens, "{videoId|no-id}", "{sequenceNumber}"].join("-")}.mp4`;
+}
+
+/** Returns null for a hand-written template that no folder and file name choice produces. */
+export function parsePathTemplate(template) {
+  for (const folder of PATH_FOLDERS) {
+    for (let mask = 0; mask < 2 ** PATH_NAME_PARTS.length; mask += 1) {
+      const parts = PATH_NAME_PARTS.filter((_, index) => mask & (1 << index)).map((it) => it.id);
+      if (buildPathTemplate(folder.id, parts) === template) return { folder: folder.id, parts };
+    }
+  }
+  return null;
+}
+
+export const DEFAULT_BULK_PATH_TEMPLATE = {
+  label: "creatorList",
+  template: buildPathTemplate("creatorList", DEFAULT_PATH_NAME_PARTS),
+};
 
 export const DATA_PRUNE_MAX_WEEKS_TO_KEEP = 12;
 export const PRUNE_AFTER_MAX_WEEKS_OF_LOW_DOWNLOADS = 12;

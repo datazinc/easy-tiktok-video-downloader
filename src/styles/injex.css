@@ -1562,34 +1562,6 @@ dialog.ettpd-language-dialog::backdrop {
   min-width: 0;
   max-width: 100%;
 }
-.layout {
-  /* Make it scrollable if content overflows */
-  overflow-y: auto;
-  max-height: 80vh; /* prevent it from going off-screen */
-
-  /* Optional padding so scroll bar isn't squished */
-  padding-right: 6px;
-}
-
-/* Magnificent scrollbar styles */
-.layout::-webkit-scrollbar {
-  width: 10px;
-}
-
-.layout::-webkit-scrollbar-track {
-  background: var(--ettpd-bg-secondary);
-  border-radius: 10px;
-}
-
-.layout::-webkit-scrollbar-thumb {
-  background: linear-gradient(180deg, #fe2c55, #ff8a00);
-  border-radius: 10px;
-  border: 2px solid var(--ettpd-bg-secondary);
-}
-
-.layout::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(180deg, #ff4b6e, #ffa733);
-}
 
 .ettpd-modal-box {
   box-sizing: border-box;
@@ -2060,18 +2032,26 @@ dialog.ettpd-language-dialog::backdrop {
   margin: 0 10px 8px 10px;
 }
 
-.ettpd-template-modal {
-  color: var(--ettpd-text-primary);
-  padding: 6px;
+.ettpd-path-overlay .ettpd-modal-box {
+  width: 980px;
+  max-height: calc(100vh - 48px);
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  text-align: left;
 }
 
-.ettpd-template-hero {
+.ettpd-template-modal {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  color: var(--ettpd-text-primary);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 14px;
+  font-size: 13px;
+}
+
+.ettpd-template-modal [hidden] {
+  display: none !important;
 }
 
 .ettpd-template-title {
@@ -2080,48 +2060,175 @@ dialog.ettpd-language-dialog::backdrop {
   color: var(--ettpd-text-primary);
 }
 
-.ettpd-template-hero-copy {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ettpd-text-secondary);
+.ettpd-path-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 20px;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.ettpd-template-location {
+.ettpd-path-options {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 2px 2px;
+}
+
+.ettpd-path-options > .ettpd-checkbox-container {
+  position: relative;
+  margin-bottom: 14px;
+}
+
+.ettpd-path-editor {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  border-radius: 12px;
+  gap: 16px;
+}
+
+.ettpd-path-group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ettpd-path-group legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-weight: 700;
+}
+
+.ettpd-path-folders {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
+  gap: 8px;
+}
+
+.ettpd-path-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ettpd-path-choice {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.ettpd-path-choice input {
+  position: absolute;
+  opacity: 0;
+}
+
+.ettpd-path-choice > span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 12px;
   border: 1px solid var(--ettpd-border-color);
-  background: linear-gradient(
-    180deg,
-    var(--ettpd-bg-tertiary),
-    var(--ettpd-bg-secondary)
-  );
-  box-shadow: 0 10px 22px var(--ettpd-shadow);
+  border-radius: 8px;
+  background: var(--ettpd-bg-tertiary);
 }
 
-.ettpd-template-location strong {
-  color: var(--ettpd-text-primary);
-  font-size: 13px;
-}
-
-.ettpd-template-location span {
+.ettpd-path-choice code {
+  font-size: 12px;
   color: var(--ettpd-text-secondary);
+}
+
+.ettpd-path-choice:hover > span {
+  border-color: var(--ettpd-text-secondary);
+}
+
+.ettpd-path-choice input:checked + span {
+  border-color: var(--ettpd-accent);
+  box-shadow: inset 0 0 0 1px var(--ettpd-accent);
+}
+
+.ettpd-path-choice input:focus-visible + span {
+  outline: 2px solid var(--ettpd-accent);
+  outline-offset: 2px;
+}
+
+.ettpd-path-advanced summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.ettpd-path-advanced > :not(summary) {
+  margin-top: 10px;
+}
+
+.ettpd-path-preview {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  border: 1px solid var(--ettpd-border-color);
+  border-radius: 8px;
+  background: var(--ettpd-bg-primary);
+}
+
+.ettpd-path-preview p {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ettpd-text-secondary);
+}
+
+.ettpd-path-tree {
+  margin-top: 10px;
   font-size: 12px;
   line-height: 1.45;
 }
 
-.ettpd-template-location code {
-  display: inline-block;
-  width: fit-content;
-  max-width: 100%;
-  color: var(--ettpd-text-link);
-  background: rgba(15, 23, 42, 0.08);
-  border-radius: 8px;
-  padding: 4px 8px;
-  overflow-wrap: anywhere;
+.ettpd-path-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ettpd-path-tree ul ul {
+  margin-left: 6px;
+  padding-left: 12px;
+  border-left: 1px solid var(--ettpd-border-color);
+}
+
+.ettpd-path-tree li {
+  margin-top: 6px;
+}
+
+.ettpd-path-folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.ettpd-path-file {
+  color: var(--ettpd-text-secondary);
+}
+
+.ettpd-path-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+@media (max-width: 760px) {
+  .ettpd-path-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    overflow-y: auto;
+  }
+
+  .ettpd-path-options,
+  .ettpd-path-preview {
+    overflow: visible;
+  }
 }
 
 .ettpd-template-select {
@@ -2133,40 +2240,6 @@ dialog.ettpd-language-dialog::backdrop {
   color: var(--ettpd-text-primary);
   font-weight: 600;
   margin-bottom: 4px;
-}
-
-.ettpd-template-instructions {
-  font-size: 13px;
-  margin-bottom: 6px;
-  color: var(--ettpd-text-secondary);
-  border: 1px solid var(--ettpd-border-color);
-  border-radius: 12px;
-  padding: 0;
-  background: linear-gradient(
-    180deg,
-    var(--ettpd-bg-secondary),
-    var(--ettpd-bg-tertiary)
-  );
-  box-shadow: 0 12px 26px var(--ettpd-shadow);
-}
-
-.ettpd-template-summary {
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  color: var(--ettpd-text-primary);
-  font-weight: 700;
-}
-
-.ettpd-template-subtitle {
-  font-size: 12px;
-  color: var(--ettpd-text-secondary);
-  display: block;
-}
-
-.ettpd-template-accordion summary {
-  cursor: pointer;
 }
 
 /* Power Toggle Styles */
@@ -2243,8 +2316,6 @@ dialog.ettpd-language-dialog::backdrop {
 .ettpd-template-tabs {
   display: flex;
   gap: 8px;
-  padding: 10px;
-  border-bottom: 1px solid var(--ettpd-border-color);
 }
 
 .ettpd-template-tab {
@@ -2271,38 +2342,6 @@ dialog.ettpd-language-dialog::backdrop {
   color: #fff;
   border-color: transparent;
   box-shadow: 0 12px 26px var(--ettpd-shadow);
-}
-
-.ettpd-template-panel {
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ettpd-template-section-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ettpd-text-primary);
-  margin-top: 4px;
-}
-
-.ettpd-template-details {
-  margin-top: 8px;
-  color: var(--ettpd-text-secondary);
-}
-
-.ettpd-template-details ul {
-  margin-left: 1em;
-  padding-left: 1em;
-  line-height: 1.4;
-}
-
-.ettpd-template-code {
-  display: block;
-  color: var(--ettpd-text-link);
-  font-family: monospace;
-  white-space: normal;
 }
 
 .ettpd-template-list {
@@ -2346,34 +2385,11 @@ dialog.ettpd-language-dialog::backdrop {
   color: var(--ettpd-text-secondary);
 }
 
-.ettpd-template-preview {
-  font-family: monospace;
-  color: var(--ettpd-text-link);
-  margin-top: 6px;
-  font-size: 13px;
-  margin-bottom: 5px;
-  overflow-wrap: anywhere;
-}
-
-.ettpd-template-active {
-  font-family: monospace;
-  color: var(--ettpd-text-primary);
-  margin-top: 6px;
-  font-size: 13px;
-  margin-bottom: 5px;
-  overflow-wrap: anywhere;
-}
-
-.ettpd-template-example {
-  display: block;
-  margin-top: 4px;
-  color: var(--ettpd-text-secondary);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
 .ettpd-template-modal .ettpd-modal-input {
-  margin: 6px 0;
+  margin: 10px 0 0;
+  background: var(--ettpd-bg-primary);
+  border-color: var(--ettpd-border-color);
+  color: var(--ettpd-text-primary);
 }
 
 .ettpd-options-buttons {

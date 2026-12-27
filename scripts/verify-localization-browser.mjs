@@ -66,6 +66,9 @@ try {
     const STORAGE_KEYS = new Proxy({}, {get:(_,key)=>key}), DOWNLOAD_FOLDER_DEFAULT='Easy TikTok Video Downloader';
     const presets=[{label:'Original preset',messageKey:'presetRecommended',template:'@/@{authorUsername}/{videoId}.mp4',example:'@creator/123.mp4',isRecommended:true,isDefault:true}];
     const FILE_STORAGE_LOCATION_TEMPLATE_PRESETS=presets;
+    const pathConstants=${JSON.stringify(read("src/modules/state/constants.js"))};
+    const {DEFAULT_BULK_PATH_TEMPLATE,PATH_FOLDERS,PATH_NAME_PARTS,DEFAULT_PATH_NAME_PARTS,buildPathTemplate,parsePathTemplate}=await import(URL.createObjectURL(new Blob([pathConstants],{type:'text/javascript'})));
+    const getDefaultPresetTemplate=()=>presets[0];
     AppState.downloadPreferences.fullPathTemplate=presets[0];
     const getSavedTemplates=()=>[],getPresetTemplates=()=>presets,getRecommendedPresetTemplate=()=>presets[0],saveTemplates=()=>{},saveSelectedTemplate=()=>{},listScrollingCompleted=()=>false,canClickNextButton=()=>false,getCurrentPageUsername=()=> 'creator',loadProgress=async()=>[];
     ${resetState}
@@ -109,7 +112,8 @@ try {
       const box=document.querySelector('.ettpd-modal-box,dialog');
       if(!box)throw new Error('No screen: '+screen);
       const bounds=box.getBoundingClientRect();
-      return {overflow:box.scrollWidth>box.clientWidth+1,empty:[...box.querySelectorAll('[data-i18n]')].some(element=>!element.textContent.trim()),buttons:[...box.querySelectorAll('button')].filter(button=>button.getBoundingClientRect().width>0).map(button=>({text:button.textContent,within:button.getBoundingClientRect().left>=bounds.left-1&&button.getBoundingClientRect().right<=bounds.right+1}))};
+      const pathOptions=box.querySelector('.ettpd-path-options')?.getBoundingClientRect(),pathPreview=box.querySelector('.ettpd-path-preview')?.getBoundingClientRect();
+      return {overlap:!!pathOptions&&pathOptions.right>pathPreview.left+1&&pathOptions.bottom>pathPreview.top+1,overflow:box.scrollWidth>box.clientWidth+1,empty:[...box.querySelectorAll('[data-i18n]')].some(element=>!element.textContent.trim()),buttons:[...box.querySelectorAll('button')].filter(button=>button.getBoundingClientRect().width>0).map(button=>({text:button.textContent,within:button.getBoundingClientRect().left>=bounds.left-1&&button.getBoundingClientRect().right<=bounds.right+1}))};
     };
     window.checkLiveProgress=async()=>{
       document.querySelector('.ettpd-modal-close')?.click();document.body.replaceChildren();await setLanguage('en');
@@ -242,6 +246,7 @@ try {
     for (const screen of ["settings", "templates", "episodes", "statistics", "kindness", "recovery", "browser", "scraper-help", "scraper"]) for (const locale of locales) {
       const result = await evaluate(`renderScreen(${JSON.stringify(screen)},${JSON.stringify(locale)})`);
       assert.equal(result.overflow, false, `${screen}/${locale}/${width}: overflow`);
+      assert.equal(result.overlap, false, `${screen}/${locale}/${width}: preview covers the choices`);
       assert.equal(result.empty, false, `${screen}/${locale}/${width}: untranslated markup`);
       assert.ok(result.buttons.every(button => button.within), `${screen}/${locale}/${width}: clipped button`);
       const image = await call("Page.captureScreenshot", { format: "png" }, sessionId);
