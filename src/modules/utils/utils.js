@@ -60,6 +60,7 @@ import {
   createDownloaderWrapper,
   createModal,
   showToast,
+  getExtensionVersion,
   createIcon,
 } from "../downloader/ui.js";
 
@@ -2915,7 +2916,8 @@ async function resumeDownloadCheckpoint(checkpoint) {
             const action = await showDownloadFailureModal({
               filename: entry.filename || `${entry.videoId}.${entry.isImage ? "jpg" : "mp4"}`,
               url: null,
-              message: error.message,
+              error,
+              media: entry,
             });
             AppState.downloading.pausedAll = false;
             if (action === "retry-file") {
@@ -3605,6 +3607,7 @@ async function downloadSingleMediaAttempt(
           }
         } else {
           await downloadURLToDisk(source.url, filename, {
+            media,
             allowFailureModal: isLastSource,
             maxRetries: isLastSource ? 3 : 2,
             onProgress: reportProgress,
@@ -4407,6 +4410,8 @@ export async function downloadURLToDisk(url, filename, options = {}) {
       const nextAction = await showDownloadFailureModal({
         filename,
         url: currentUrl,
+        error: err,
+        media: options.media,
       });
 
       if (nextAction === "retry-file") {
@@ -6316,7 +6321,21 @@ function showExtensionReloadedModal() {
   });
 }
 
-function showDownloadFailureModal({ filename, url, message = null }) {
+function buildBugReport({ error, media }) {
+  const id = media?.videoId || media?.id;
+  const author = /^[\w.]+$/.test(media?.authorId || "") ? media.authorId : "_";
+  // Media links carry signed tokens, so they must not reach a public channel.
+  const message = String(error?.message || error || "unknown").replace(/(?:blob:)?https?:\/\/\S+/gi, "[link]");
+  return [
+    `Easy TikTok Video Downloader ${getExtensionVersion()}`,
+    `Browser: ${detectBrowserType()} (${navigator.userAgent})`,
+    `Download: ${isBulkDownload() ? "bulk" : "single"}, ${media?.isImage ? "photo" : "video"}`,
+    `Error: ${error?.code ? `${error.code}: ` : ""}${message}`,
+    ...(id ? [`Post: https://www.tiktok.com/@${author}/${media.isImage ? "photo" : "video"}/${id}`] : []),
+  ].join("\n");
+}
+
+function showDownloadFailureModal({ filename, url, error = null, media = null }) {
   updateBatchDownloadProgress({ phase: "waiting", progress: null });
   const fileLabel = filename.split("/").pop() || t("unknown");
   const discordUrl = "https://discord.gg/UVEBcbMAqZ";
@@ -6398,6 +6417,17 @@ function showDownloadFailureModal({ filename, url, message = null }) {
     discordBtn.target = "_blank";
     discordBtn.rel = "noopener noreferrer";
     bindText(discordBtn, "reportBug");
+    bindText(discordBtn, "reportHint", {}, "title");
+    const reportStatus = document.createElement("p");
+    reportStatus.className = "ettpd-bug-report";
+    reportStatus.setAttribute("role", "status");
+    discordBtn.onclick = async (event) => {
+      event.preventDefault();
+      const report = buildBugReport({ error, media });
+      if (await copyToClipboard(report)) bindText(reportStatus, "reportCopied");
+      else reportStatus.textContent = report;
+      window.open(discordUrl, "_blank", "noopener,noreferrer");
+    };
 
     const skipBtn = document.createElement("button");
     skipBtn.className = "ettpd-modal-button secondary";
@@ -6419,7 +6449,7 @@ function showDownloadFailureModal({ filename, url, message = null }) {
     actionsContainer.appendChild(stopBtn);
 
     overlay = createModal({
-      children: [content, actionsContainer, refreshStatus],
+      children: [content, actionsContainer, refreshStatus, reportStatus],
       onClose: () => finish(closeResult),
     });
   });
@@ -7452,6 +7482,7 @@ function getShareTargets({ url, title, text, mediaUrl }, platforms) {
 async function copyToClipboard(text) {
   try {
     await navigator.clipboard.writeText(text);
+    return true;
   } catch {
     const ta = document.createElement("textarea");
     ta.value = text;
@@ -7460,7 +7491,8 @@ async function copyToClipboard(text) {
     ta.style.opacity = "0";
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand("copy");
+    const copied = document.execCommand("copy");
     ta.remove();
+    return copied;
   }
 }

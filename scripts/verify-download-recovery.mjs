@@ -1225,6 +1225,53 @@ test("photo Save reads the active image index at click time after the carousel a
   assert.deepEqual(saved.item.imagePostImages, ["https://cdn/first.jpg", "https://cdn/second.jpg"]);
 });
 
+test("Report a bug copies useful details without media links, and shows them if copying fails", async () => {
+  const setup = progressFixture();
+  const opened = [];
+  const copied = [];
+  let copies = true;
+  let children;
+  Object.assign(setup.context, {
+    updateBatchDownloadProgress() {}, downloadRecovery: { operation: { kind: "list" }, canRefresh: () => false },
+    getExtensionVersion: () => "5.6.2", detectBrowserType: () => "firefox", navigator: { userAgent: "Firefox/162" },
+    copyToClipboard: async text => { copied.push(text); return copies; },
+    window: { open: (...args) => opened.push(args) },
+    createModal: options => { children = options.children; return {}; },
+    failure: {
+      filename: "folder/file.mp4", url: "https://cdn/video?token=secret",
+      error: Object.assign(new Error("Failed https://cdn/video?token=secret now"), { code: "ERR_FETCH" }),
+      media: { videoId: "123", authorId: "user" },
+    },
+  });
+  vm.runInContext(utils.slice(utils.indexOf("function isBulkDownload("), utils.indexOf("export function getDownloadFilePath(")) +
+    utils.slice(utils.indexOf("function buildBugReport("), utils.indexOf("/**\n * Detect the browser type")), setup.context);
+  vm.runInContext("void showDownloadFailureModal(failure)", setup.context);
+  const button = children[1].children.find(child => child.className.includes("discord"));
+  const status = children[3];
+  await button.onclick({ preventDefault() {} });
+  assert.equal(copied[0], [
+    "Easy TikTok Video Downloader 5.6.2", "Browser: firefox (Firefox/162)", "Download: bulk, video",
+    "Error: ERR_FETCH: Failed [link] now", "Post: https://www.tiktok.com/@user/video/123",
+  ].join("\n"));
+  assert.equal(status.textContent, t("reportCopied"));
+  copies = false;
+  await button.onclick({ preventDefault() {} });
+  assert.equal(status.textContent, copied[1]);
+  assert.deepEqual(opened.map(([url]) => url), Array(2).fill("https://discord.gg/UVEBcbMAqZ"));
+});
+
+test("photo buttons say what they save instead of promising a video with audio", () => {
+  const setup = progressFixture();
+  const code = uiSource.slice(uiSource.indexOf("function getResolutionDetails("), uiSource.indexOf("function getExperimentalHdTitle(")) +
+    uiSource.slice(uiSource.indexOf("function setButtonLabelWithQuality("), uiSource.indexOf("function updateCurrentVideoButton("));
+  Object.assign(setup.context, { button: setup.button, createQualityBadge: () => null });
+  vm.runInContext(code, setup.context);
+  assert.equal(vm.runInContext('getStandardDownloadTitle({ isImage: true })', setup.context), "Save this photo");
+  assert.match(vm.runInContext('getStandardDownloadTitle({ isImage: false })', setup.context), /audio \+ video/);
+  vm.runInContext('setButtonLabelWithQuality(button, "", { isImage: true })', setup.context);
+  assert.equal(setup.button.title, "Download all images");
+});
+
 test("readiness polling cannot overwrite an active overlay's progress or reenable Save", () => {
   const setup = progressFixture();
   const media = { videoId: "123", url: "https://cdn/video.mp4", videoSources: [{ url: "https://cdn/video.mp4", audioStatus: "muxed" }] };
@@ -1272,10 +1319,8 @@ test("video Save readiness rejects playback blobs, silent sources, and another p
 test("early overlay clicks keep a loading state until matching metadata arrives", async () => {
   const fixture = progressFixture();
   const parent = fixture.button;
-  parent.getBoundingClientRect = () => ({ top: 0, bottom: 300 });
-  const originalQuery = parent.querySelector.bind(parent);
-  const player = { paused: true };
-  parent.querySelector = selector => selector === "video" ? player : originalQuery(selector);
+  let top = 900;
+  parent.getBoundingClientRect = () => ({ top, bottom: top + 300 });
   const readyMedia = { videoId: "123", id: "123", authorId: "user", videoSources: [{ url: "https://cdn/video", audioStatus: "muxed" }] };
   let release;
   let hydrations = 0;
@@ -1304,7 +1349,7 @@ test("early overlay clicks keep a loading state until matching metadata arrives"
   assert.equal(button.dataset.sourceState, "loading");
   assert.equal(button.textContent, t("prepare"));
   assert.equal(hydrations, 0);
-  player.paused = false;
+  top = 0;
   button._refreshSourceReadiness();
   button._refreshSourceReadiness();
   const click = () => button.listeners.get("click")({ preventDefault() {}, stopPropagation() {} });
@@ -1327,13 +1372,14 @@ function retryReadinessFixture() {
   const player = { paused: true };
   const ready = { videoId: "123", id: "123", authorId: "user", videoSources: [{ url: "https://cdn/video", audioStatus: "muxed" }] };
   let now = 10000;
+  let top = 900;
   let local = null;
   let result = null;
   let nextTimer = 0;
   const timers = new Map();
   const requests = [];
   const saves = [];
-  parent.getBoundingClientRect = () => ({ top: 0, bottom: 300 });
+  parent.getBoundingClientRect = () => ({ top, bottom: top + 300 });
   parent.querySelector = selector => selector === "video" ? player : originalQuery(selector);
   Object.assign(setup.state, { allItemsEverSeen: {}, allDirectLinks: [] });
   Object.assign(setup.context, {
@@ -1355,6 +1401,7 @@ function retryReadinessFixture() {
   const button = container.children[0];
   return {
     setup, player, ready, requests, saves, button, container,
+    scrollIntoView: () => { top = 0; },
     advance: milliseconds => {
       now += milliseconds;
       for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.callback(); }
@@ -1368,7 +1415,7 @@ function retryReadinessFixture() {
 
 test("failed preparation retries with a cooldown, caps automatic requests, and permits manual recovery", async () => {
   const fixture = retryReadinessFixture();
-  fixture.player.paused = false;
+  fixture.scrollIntoView();
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     fixture.button._refreshSourceReadiness();
     fixture.button._refreshSourceReadiness();
@@ -1403,19 +1450,37 @@ test("failed preparation retries with a cooldown, caps automatic requests, and p
   assert.deepEqual(fixture.saves, ["https://cdn/video"]);
 });
 
-test("a paused post that is open prepares its source instead of staying on Preparing", async () => {
+test("a paused post prepares its source once on screen, without a hover", async () => {
   const fixture = retryReadinessFixture();
-  fixture.button._refreshSourceReadiness();
-  assert.equal(fixture.requests.length, 0, "Paused previews elsewhere must not send requests");
-  fixture.setup.context.window.location.pathname = "/@user/video/456";
-  fixture.button._refreshSourceReadiness();
-  assert.equal(fixture.requests.length, 0);
-  fixture.setup.context.window.location.pathname = "/@user/video/123";
   fixture.result(fixture.ready);
+  fixture.button._refreshSourceReadiness();
+  assert.equal(fixture.requests.length, 0, "Off-screen posts must not send requests");
+  fixture.scrollIntoView();
+  assert.equal(fixture.player.paused, true);
   fixture.button._refreshSourceReadiness();
   await fixture.settle();
   assert.equal(fixture.requests.length, 1);
   assert.equal(fixture.button.dataset.sourceState, "ready");
+});
+
+test("a video player without its video element yet does not get a photo button", () => {
+  const mounted = [];
+  const context = vm.createContext({
+    AppState: { allItemsEverSeen: {} }, findFiberItemById: () => null, getPostLinkHrefFromElement: element => element.href,
+    getVideoUsernameFromAllDirectLinks: () => "user", expectSmallViewer: () => false,
+    createDownloadButton: options => mounted.push(options.isImage),
+  });
+  vm.runInContext(uiSource.slice(uiSource.indexOf("export function createMediaDownloadButtonForWrapper("), uiSource.indexOf("// 1. List item - explore")).replace("export function ", "function "), context);
+  const mount = (id, href = null) => {
+    context.wrapper = { id, href, querySelector: () => null };
+    vm.runInContext('createMediaDownloadButtonForWrapper(wrapper, "123")', context);
+    return mounted.at(-1);
+  };
+  assert.equal(mount("xgwrapper-0-123"), false);
+  assert.equal(mount("", "/@user/photo/123"), true);
+  assert.equal(mount(""), true);
+  context.AppState.allItemsEverSeen["123"] = { imagePost: {} };
+  assert.equal(mount("xgwrapper-0-123"), true);
 });
 
 test("a ready button keeps its quality label while its post is missing from the page list", () => {
@@ -1708,6 +1773,8 @@ test("episode range dialog queues only the selected episodes and preserves HD so
     ],
   }));
   Object.assign(setup.state, { allItemsEverSeen: {} });
+  let folder = "old";
+  let pathWindow;
   document.getElementById = id => id === "batch" ? setup.button : null;
   Object.assign(setup.context, {
     AbortController, getShortDramaId: () => "999",
@@ -1719,6 +1786,8 @@ test("episode range dialog queues only the selected episodes and preserves HD so
     getEpisodeNumber: shortDrama.getEpisodeNumber,
     buildVideoLinkMeta: (item, index) => ({ ...item, index }),
     displayFoundUrls() {},
+    getDownloadFilePath: (media, { options }) => `${folder}/${options.bulk}-${media.episodeNumber}.mp4`,
+    createFilenameTemplateModal: options => { pathWindow = options; },
     downloadAllLinks: async (button, options) => { queued = options; },
     createModal: ({ children }) => {
       modal = document.createElement("div");
@@ -1738,6 +1807,16 @@ test("episode range dialog queues only the selected episodes and preserves HD so
   await vm.runInContext('showShortDramaBatchDialog("999",trigger)', setup.context);
   const form = modal.querySelector("form");
   const range = form.children[0];
+  const [, changeLocation, locationPath] = form.children[1].children;
+  assert.equal(locationPath.textContent, "Downloads/old/true-1.mp4");
+  range.children[0].children.at(-1).value = "2";
+  range.children[0].children.at(-1).oninput();
+  assert.equal(locationPath.textContent, "Downloads/old/true-2.mp4");
+  changeLocation.onclick();
+  assert.equal(pathWindow.scope, "bulk");
+  folder = "new";
+  pathWindow.onClose();
+  assert.equal(locationPath.textContent, "Downloads/new/true-2.mp4");
   range.children[0].children.at(-1).value = "1";
   range.children[1].children.at(-1).value = "2";
   form.onsubmit({ preventDefault() {} });
