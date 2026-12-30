@@ -694,10 +694,21 @@ export function detectCurrentTabName() {
   return "videos";
 }
 
+// TikTok also sets isAd on ordinary posts whose creator allows them to be used in ads.
+export function isSkippedAd(item) {
+  if (!AppState.downloadPreferences.skipAds || !item?.isAd) return false;
+  const [, owner, openId] = window.location.pathname.match(/^\/@([^/]+)(?:\/(?:video|photo)\/(\d+))?/) || [];
+  if (!owner) return true;
+  if (openId) return String(item.id) !== openId;
+  const author = item.author?.uniqueId || item.author;
+  if (String(author).toLowerCase() === owner.toLowerCase()) return false;
+  return !document.querySelector(`[data-e2e$="-item"] a[href*="/${CSS.escape(String(item.id))}"]`);
+}
+
 // Simple hash by concatenating IDs
 export function getDisplayedItemsHash(items = []) {
   return items
-    .filter((it) => !(AppState.downloadPreferences.skipAds && it.isAd))
+    .filter((it) => !isSkippedAd(it))
     .map((i) => i.id)
     .join("");
 }
@@ -2735,7 +2746,7 @@ export async function downloadAccountListBatches(source, { batchSize = 30, maxPo
           const hasSource = media?.isImage
             ? media.imagePostImages?.length && media.imagePostImages.every(url => /^https?:\/\//i.test(url))
             : media?.videoSources?.some(candidate => !candidate.experimentalOnly && candidate.audioStatus === "muxed" && /^https?:\/\//i.test(candidate.url));
-          if (!media || !hasSource || AppState.downloadPreferences.skipAds && item.isAd) {
+          if (!media || !hasSource) {
             omitted.push(String(item.id || item.videoId));
             return null;
           }
@@ -4475,7 +4486,7 @@ export function displayFoundUrls({ forced } = {}) {
 
     const items = getRenderableItemsForCurrentPage(pageInfo);
     const metas = items
-      .filter((it) => !(AppState.downloadPreferences.skipAds && it.isAd))
+      .filter((it) => !isSkippedAd(it))
       .map((media, idx) => buildVideoLinkMeta(media, idx));
 
     AppState.allDirectLinks = metas;

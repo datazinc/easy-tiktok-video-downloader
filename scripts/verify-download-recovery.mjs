@@ -1225,6 +1225,28 @@ test("photo Save reads the active image index at click time after the carousel a
   assert.deepEqual(saved.item.imagePostImages, ["https://cdn/first.jpg", "https://cdn/second.jpg"]);
 });
 
+test("Skip ads keeps posts that belong to the opened page and still drops inserted ads", () => {
+  const location = { pathname: "/@Nike" };
+  const tiles = new Set(["3"]);
+  const context = vm.createContext({
+    AppState: { downloadPreferences: { skipAds: true } }, window: { location }, CSS: { escape: value => value },
+    document: { querySelector: selector => [...tiles].some(id => selector.includes(`/${id}"`)) ? {} : null },
+  });
+  vm.runInContext(utils.slice(utils.indexOf("export function isSkippedAd("), utils.indexOf("// Find \"Liked\" tab element")).replaceAll("export function ", "function "), context);
+  context.items = [
+    { id: "1", isAd: true, author: { uniqueId: "nike" } }, { id: "2", isAd: true, author: "other" },
+    { id: "3", isAd: true, author: { uniqueId: "other" } }, { id: "4", author: "other" },
+  ];
+  const listed = () => vm.runInContext("getDisplayedItemsHash(items)", context);
+  assert.equal(listed(), "134", "own posts and tiles on the page stay, an ad left over from a feed does not");
+  location.pathname = "/foryou";
+  assert.equal(listed(), "4");
+  location.pathname = "/@other/video/2";
+  assert.equal(listed(), "24");
+  context.AppState.downloadPreferences.skipAds = false;
+  assert.equal(listed(), "1234");
+});
+
 test("Report a bug copies useful details without media links, and shows them if copying fails", async () => {
   const setup = progressFixture();
   const opened = [];
