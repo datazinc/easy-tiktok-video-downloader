@@ -66,19 +66,29 @@ jobs:
           npm run verify:packages
           npm run verify:release-assets
 
+      - name: Write release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.metadata.outputs.release_tag }}
+        run: |
+          NOTES=$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$RELEASE_TAG" -f target_commitish="$GITHUB_SHA" --jq .body)
+          cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
+          ## Production Installation
+          - [Chrome Web Store (Chrome / Chromium / Brave)](https://chromewebstore.google.com/detail/easy-tiktok-video-downloa/fclobfmgolhdcfcmpbjahiiifilhamcg)
+          - [Mozilla Add-ons (Firefox)](https://addons.mozilla.org/en-US/firefox/addon/tiktok-downloader-bulk/)
+
+          GitHub assets are development and store-submission archives, not production installers. Store approval and update timing are independent of this GitHub release. See INSTALL.md for temporary/developer testing and SHA256SUMS.txt for asset checksums.
+
+          EOF
+          printf '%s\n' "${NOTES// by @aimuhire in / in }" >> "$RUNNER_TEMP/release-notes.md"
+
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.metadata.outputs.release_tag }}
           name: ${{ steps.metadata.outputs.release_name }}
           target_commitish: ${{ github.sha }}
-          generate_release_notes: true
           fail_on_unmatched_files: true
-          body: |
-            ## Production Installation
-            - [Chrome Web Store (Chrome / Chromium / Brave)](https://chromewebstore.google.com/detail/easy-tiktok-video-downloa/fclobfmgolhdcfcmpbjahiiifilhamcg)
-            - [Mozilla Add-ons (Firefox)](https://addons.mozilla.org/en-US/firefox/addon/tiktok-downloader-bulk/)
-
-            GitHub assets are development and store-submission archives, not production installers. Store approval and update timing are independent of this GitHub release. See INSTALL.md for temporary/developer testing and SHA256SUMS.txt for asset checksums.
+          body_path: ${{ runner.temp }}/release-notes.md
           files: |
             release-artifacts/*
